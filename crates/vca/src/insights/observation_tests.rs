@@ -444,11 +444,17 @@ fn setup_scans_never_invent_install_time_or_historical_version() -> Result<()> {
 #[test]
 fn auto_classification_inherits_global_enable_and_keeps_project_limits() -> Result<()> {
     let c = db()?;
+    // `classify::automatic::status` compares against the real `Utc::now()`
+    // (it has no injectable test clock), so this session's start must stay
+    // within `ClassifierConfig::default().backfill_days` of whenever this
+    // test actually runs, not a date that was "recent" when it was written.
+    let recent_start = chrono::Utc::now() - chrono::Duration::days(1);
+    let recent_end = recent_start + chrono::Duration::minutes(10);
     session(
         &c,
         "old",
-        "2026-10-01T10:00:00Z",
-        "2026-10-01T10:10:00Z",
+        &recent_start.to_rfc3339(),
+        &recent_end.to_rfc3339(),
         100,
     )?;
     refresh(&c)?;
