@@ -104,6 +104,13 @@ struct PendingToolUse {
     input: Value,
     result_payload: Option<Value>,
     result_error: bool,
+    /// The session cwd in effect when this tool call was seen, not the
+    /// session's final cwd. A resumed session can change cwd partway
+    /// through its transcript (e.g. a Multica task resumed into a fresh
+    /// workdir after its original one was deleted); using the final value
+    /// for every write would misattribute earlier writes to a directory
+    /// they never ran in.
+    cwd: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -214,7 +221,7 @@ pub(crate) fn parse_session_file(path: &Path) -> Result<ParsedClaudeSession> {
 
         capture_session_attributes(&parsed, &mut state);
         process_auxiliary_record(&parsed, outer_timestamp.as_deref(), &mut state);
-        process_top_level_record(&parsed, line_no, &mut state);
+        process_top_level_record(&parsed, line_no, session_cwd.clone(), &mut state);
 
         if parsed.get("type").and_then(Value::as_str) == Some("progress")
             && parsed
@@ -224,7 +231,7 @@ pub(crate) fn parse_session_file(path: &Path) -> Result<ParsedClaudeSession> {
                 == Some("agent_progress")
             && let Some(nested) = parsed.get("data").and_then(|value| value.get("message"))
         {
-            process_nested_progress_message(nested, &parsed, &mut state);
+            process_nested_progress_message(nested, &parsed, session_cwd.clone(), &mut state);
         }
     }
 
@@ -237,7 +244,8 @@ pub(crate) fn parse_session_file(path: &Path) -> Result<ParsedClaudeSession> {
         .pending
         .into_iter()
         .filter_map(|tool| {
-            build_structured_write(tool, &session_id, &source_file, session_cwd.as_deref())
+            let cwd = tool.cwd.clone();
+            build_structured_write(tool, &session_id, &source_file, cwd.as_deref())
         })
         .collect();
 
@@ -323,7 +331,12 @@ fn discover_top_level_jsonl_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn process_top_level_record(parsed: &Value, line_no: usize, state: &mut ParseState) {
+fn process_top_level_record(
+    parsed: &Value,
+    line_no: usize,
+    cwd: Option<String>,
+    state: &mut ParseState,
+) {
     let Some(kind) = parsed.get("type").and_then(Value::as_str) else {
         return;
     };
@@ -375,7 +388,7 @@ fn process_top_level_record(parsed: &Value, line_no: usize, state: &mut ParseSta
                     is_compaction_summary: false,
                 });
             }
-            register_tool_uses(message, timestamp, state);
+            register_tool_uses(message, timestamp, cwd, state);
         }
         "user" => {
             attach_tool_results(parsed, message, state);
@@ -791,7 +804,12 @@ fn build_tool_call_records(state: &ParseState) -> Vec<ToolCallRecord> {
         .collect()
 }
 
-fn process_nested_progress_message(nested: &Value, outer: &Value, state: &mut ParseState) {
+fn process_nested_progress_message(
+    nested: &Value,
+    outer: &Value,
+    cwd: Option<String>,
+    state: &mut ParseState,
+) {
     let Some(kind) = nested.get("type").and_then(Value::as_str) else {
         return;
     };
@@ -805,13 +823,18 @@ fn process_nested_progress_message(nested: &Value, outer: &Value, state: &mut Pa
         .map(ToOwned::to_owned);
 
     match kind {
-        "assistant" => register_tool_uses(message, timestamp, state),
+        "assistant" => register_tool_uses(message, timestamp, cwd, state),
         "user" => attach_tool_results(outer, message, state),
         _ => {}
     }
 }
 
-fn register_tool_uses(message: &Value, timestamp: Option<String>, state: &mut ParseState) {
+fn register_tool_uses(
+    message: &Value,
+    timestamp: Option<String>,
+    cwd: Option<String>,
+    state: &mut ParseState,
+) {
     let Some(items) = message.get("content").and_then(Value::as_array) else {
         return;
     };
@@ -837,6 +860,7 @@ fn register_tool_uses(message: &Value, timestamp: Option<String>, state: &mut Pa
             input: item.get("input").cloned().unwrap_or(Value::Null),
             result_payload: None,
             result_error: false,
+            cwd: cwd.clone(),
         });
         state
             .pending_by_id
@@ -1318,6 +1342,79 @@ mod tests {
         );
         assert_eq!(parsed.structured_writes.len(), 1);
         assert_eq!(parsed.structured_writes[0].abs_path, "/tmp/repo/src/lib.rs");
+        Ok(())
+    }
+
+    /// A resumed session (e.g. a Multica task whose original workdir was deleted
+    /// and got resumed into a fresh one) can change `cwd` partway through its
+    /// transcript. A write that happened under the earlier `cwd` must resolve
+    /// against that `cwd`, not whatever `cwd` the session ended on.
+    #[test]
+    fn a_write_resolves_against_the_cwd_in_effect_when_it_happened() -> Result<()> {
+        let tempdir = tempdir()?;
+        let path = tempdir.path().join("session.jsonl");
+        fs::write(
+            &path,
+            [
+                json!({
+                    "type": "user",
+                    "timestamp": "2026-12-07T09:00:00Z",
+                    "sessionId": "claude-cwd-shift",
+                    "cwd": "/workdir-old",
+                    "message": {"role": "user", "content": "write the readme"}
+                })
+                .to_string(),
+                json!({
+                    "type": "assistant",
+                    "timestamp": "2026-12-07T09:00:01Z",
+                    "sessionId": "claude-cwd-shift",
+                    "cwd": "/workdir-old",
+                    "message": {
+                        "model": "claude-sonnet-4-5-20250929",
+                        "role": "assistant",
+                        "content": [
+                            {"type": "tool_use", "id": "toolu_write", "name": "Write", "input": {
+                                "file_path": "README.md",
+                                "content": "(test note)\n"
+                            }}
+                        ]
+                    }
+                })
+                .to_string(),
+                json!({
+                    "type": "user",
+                    "timestamp": "2026-12-07T09:00:02Z",
+                    "sessionId": "claude-cwd-shift",
+                    "cwd": "/workdir-old",
+                    "message": {
+                        "role": "user",
+                        "content": [{"type": "tool_result", "tool_use_id": "toolu_write", "content": "created", "is_error": false}]
+                    },
+                    "toolUseResult": {"type": "create", "content": "(test note)\n"}
+                })
+                .to_string(),
+                // The workdir got deleted and the session was resumed into a
+                // fresh, unrelated directory: later lines carry a different cwd.
+                json!({
+                    "type": "user",
+                    "timestamp": "2026-12-07T09:05:00Z",
+                    "sessionId": "claude-cwd-shift",
+                    "cwd": "/workdir-new",
+                    "message": {"role": "user", "content": "anything else?"}
+                })
+                .to_string(),
+            ]
+            .join("\n"),
+        )?;
+
+        let parsed = parse_session_file(&path)?;
+        assert_eq!(parsed.session_cwd.as_deref(), Some("/workdir-new"));
+        assert_eq!(parsed.structured_writes.len(), 1);
+        assert_eq!(
+            parsed.structured_writes[0].abs_path, "/workdir-old/README.md",
+            "the write happened under /workdir-old; it must not be resolved \
+             against /workdir-new, the cwd the session later moved to"
+        );
         Ok(())
     }
 
