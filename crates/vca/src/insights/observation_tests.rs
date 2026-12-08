@@ -444,11 +444,17 @@ fn setup_scans_never_invent_install_time_or_historical_version() -> Result<()> {
 #[test]
 fn auto_classification_inherits_global_enable_and_keeps_project_limits() -> Result<()> {
     let c = db()?;
+    // `classify::automatic::status` compares against the real `Utc::now()`
+    // (it has no injectable test clock), so this session's start must stay
+    // within `ClassifierConfig::default().backfill_days` of whenever this
+    // test actually runs, not a date that was "recent" when it was written.
+    let recent_start = chrono::Utc::now() - chrono::Duration::days(1);
+    let recent_end = recent_start + chrono::Duration::minutes(10);
     session(
         &c,
         "old",
-        "2026-10-01T10:00:00Z",
-        "2026-10-01T10:10:00Z",
+        &recent_start.to_rfc3339(),
+        &recent_end.to_rfc3339(),
         100,
     )?;
     refresh(&c)?;
@@ -899,5 +905,53 @@ fn automatic_links_never_merge_different_issues_or_autopilot_runs() -> Result<()
     // A manual link is the person's decision and is applied.
     link("day1", "day2", "manual")?;
     assert_eq!(work::items(&c)?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn config_changes_are_dated_by_the_real_commit_time() -> Result<()> {
+    let c = db()?;
+    c.execute(
+        "INSERT INTO fact_commit (repo_root, commit_sha, commit_time, subject)
+         VALUES ('/project', 'c1', '2026-11-20T09:00:00Z', 'add a code-review skill')",
+        [],
+    )?;
+    c.execute(
+        "INSERT INTO fact_commit_file_change (repo_root, commit_sha, rel_path, change_type)
+         VALUES ('/project', 'c1', '.claude/skills/review/SKILL.md', 'add')",
+        [],
+    )?;
+    c.execute(
+        "INSERT INTO fact_commit_file_change (repo_root, commit_sha, rel_path, change_type)
+         VALUES ('/project', 'c1', 'src/lib.rs', 'modify')",
+        [],
+    )?;
+    // `capture()` also scans this machine's real home-directory skills
+    // unconditionally, so assert on the specific identity rather than the
+    // total count (same workaround `setup_scans_never_invent_install_time_or_historical_version` uses).
+    setup::capture(&c, None, &[])?;
+    let rows = setup::observations(&c, None)?;
+    let row = rows
+        .iter()
+        .find(|o| o.identity == ".claude/skills/review/SKILL.md")
+        .expect("git-sourced observation");
+    assert_eq!(row.source, "git");
+    assert_eq!(row.kind, "skill");
+    assert_eq!(row.state, "first_observed");
+    assert_eq!(row.effective_at.as_deref(), Some("2026-11-20T09:00:00Z"));
+    assert!(row.detail.contains("add a code-review skill"));
+    assert!(
+        !rows.iter().any(|o| o.identity == "src/lib.rs"),
+        "a non-config file change must not produce an observation"
+    );
+    // Re-running is a no-op: no duplicate observation for the same commit+path.
+    setup::capture(&c, None, &[])?;
+    let rows = setup::observations(&c, None)?;
+    assert_eq!(
+        rows.iter()
+            .filter(|o| o.identity == ".claude/skills/review/SKILL.md")
+            .count(),
+        1
+    );
     Ok(())
 }
