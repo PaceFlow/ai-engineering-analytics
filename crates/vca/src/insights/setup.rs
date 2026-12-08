@@ -255,8 +255,8 @@ fn scan(
     let mut identities = BTreeSet::new();
     for file in files {
         let identity = file.to_string_lossy().replace('\\', "/");
-        match std::fs::metadata(&file) {
-            Ok(meta) if meta.is_file() && meta.len() <= 128_000 => {}
+        let meta = match std::fs::metadata(&file) {
+            Ok(meta) if meta.is_file() && meta.len() <= 128_000 => meta,
             Ok(_) => {
                 complete = false;
                 continue;
@@ -266,7 +266,11 @@ fn scan(
                 complete = false;
                 continue;
             }
-        }
+        };
+        let effective_at = meta
+            .modified()
+            .ok()
+            .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
         identities.insert(identity.clone());
         let bytes = match std::fs::read(&file) {
             Ok(v) => v,
@@ -297,7 +301,7 @@ fn scan(
                 .into(),
                 fingerprint: Some(fingerprint),
                 observed_at: now.into(),
-                effective_at: None,
+                effective_at,
                 previous_observed_at: previous.as_ref().map(|p| p.0.clone()),
                 source: "filesystem".into(),
                 state: if last.is_some() {

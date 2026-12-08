@@ -412,33 +412,45 @@ fn milestone_excludes_spanning_lifecycle_but_keeps_spend() -> Result<()> {
     assert!(after.provisional);
     Ok(())
 }
+fn file_mtime_rfc3339(path: &std::path::Path) -> Result<String> {
+    let modified = std::fs::metadata(path)?.modified()?;
+    Ok(chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339())
+}
 #[test]
-fn setup_scans_never_invent_install_time_or_historical_version() -> Result<()> {
+fn setup_scans_date_by_file_mtime_but_never_invent_historical_version() -> Result<()> {
     let c = db()?;
     let dir = tempfile::tempdir()?;
     let skill = dir.path().join("review");
     std::fs::create_dir(&skill)?;
-    std::fs::write(skill.join("SKILL.md"), "Review carefully")?;
+    let skill_md = skill.join("SKILL.md");
+    std::fs::write(&skill_md, "Review carefully")?;
+    let created_at = file_mtime_rfc3339(&skill_md)?;
     setup::capture(&c, Some("/nonexistent"), &[dir.path().to_path_buf()])?;
     let first = setup::observations(&c, Some("/nonexistent"))?;
     let row = first
         .iter()
         .find(|o| o.identity.ends_with("review/SKILL.md"))
         .unwrap();
-    assert!(row.effective_at.is_none());
+    assert_eq!(row.effective_at.as_deref(), Some(created_at.as_str()));
     assert_eq!(row.state, "first_observed");
     assert!(row.fingerprint.is_some());
-    std::fs::write(skill.join("SKILL.md"), "Review changes carefully")?;
+    std::fs::write(&skill_md, "Review changes carefully")?;
+    let changed_at = file_mtime_rfc3339(&skill_md)?;
     setup::capture(&c, Some("/nonexistent"), &[dir.path().to_path_buf()])?;
-    std::fs::remove_file(skill.join("SKILL.md"))?;
+    std::fs::remove_file(&skill_md)?;
     setup::capture(&c, Some("/nonexistent"), &[dir.path().to_path_buf()])?;
     let rows: Vec<_> = setup::observations(&c, Some("/nonexistent"))?
         .into_iter()
         .filter(|o| o.identity.ends_with("review/SKILL.md"))
         .collect();
     assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].state, "changed");
+    assert_eq!(rows[1].effective_at.as_deref(), Some(changed_at.as_str()));
     assert_eq!(rows[2].state, "removed");
     assert!(rows[2].previous_observed_at.is_some());
+    // A deleted file has no mtime to read, so removal is left undated rather
+    // than invented.
+    assert!(rows[2].effective_at.is_none());
     Ok(())
 }
 #[test]
