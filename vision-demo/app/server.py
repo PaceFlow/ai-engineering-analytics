@@ -25,6 +25,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
+FROZEN = bool(getattr(sys, "frozen", False))  # running as the packaged VCA program (VCA.exe)
 sys.path.insert(0, str(HERE.parent))
 import extract  # noqa: E402  (VCA analysis: tasks, config changes, verdicts)
 
@@ -413,7 +414,13 @@ def analyze(project: dict, ref: str) -> dict:
 
 # ----------------------------------------------------------------- http
 
-WEB = HERE / "web"
+WEB = (Path(getattr(sys, "_MEIPASS", HERE)) if FROZEN else HERE) / "web"
+
+
+def git_available() -> bool:
+    """Checked on every visit, so installing git while VCA runs is picked up."""
+    import shutil
+    return shutil.which("git") is not None
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 
@@ -422,6 +429,8 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "VCA/0.1"
 
     def log_message(self, fmt, *args):
+        if FROZEN:
+            return  # the packaged program's window is for the user, not request logs
         sys.stderr.write("%s %s\n" % (self.command, self.path))
 
     def _ok_host(self) -> bool:
@@ -463,7 +472,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "local use only"})
         url = urlparse(self.path)
         if url.path == "/api/agents":
-            return self._send(200, {"agents": detect()})
+            return self._send(200, {"agents": detect(), "git": git_available()})
         if url.path.startswith("/api/branches/"):
             p = self._project(url.path.rsplit("/", 1)[-1])
             if not p or not p["git"]:
@@ -551,9 +560,18 @@ def main() -> int:
     ap.add_argument("--no-open", action="store_true", help="don't open the browser")
     args = ap.parse_args()
     url = f"http://127.0.0.1:{args.port}"
-    if sys.version_info < (3, 10):
-        print(f"VCA needs Python 3.10 or newer (this is {sys.version.split()[0]}).", file=sys.stderr)
+
+    def fail(msg: str) -> int:
+        print(msg, file=sys.stderr)
+        if FROZEN:  # a double-clicked window would vanish before the message could be read
+            try:
+                input("\nPress Enter to close this window.")
+            except (EOFError, OSError):
+                pass
         return 1
+
+    if sys.version_info < (3, 10):
+        return fail(f"VCA needs Python 3.10 or newer (this is {sys.version.split()[0]}).")
     try:
         srv = VCAServer(("127.0.0.1", args.port), Handler)
     except OSError:
@@ -562,9 +580,15 @@ def main() -> int:
             if not args.no_open:
                 webbrowser.open(url)
             return 0
-        print(f"Port {args.port} is used by another program. Try: --port 8788", file=sys.stderr)
-        return 1
-    print(f"VCA is running at {url}  (Ctrl+C to stop)", flush=True)
+        return fail(f"Port {args.port} is used by another program. Try: --port 8788" if not FROZEN else
+                    f"VCA can't start: another program is using port {args.port}. Close it and open VCA again.")
+    if FROZEN:
+        print("VCA is running.\n\n"
+              f"  It has opened in your browser at {url}\n"
+              "  If it didn't, open that address yourself.\n\n"
+              "Keep this window open while you use VCA. Close it to stop VCA.", flush=True)
+    else:
+        print(f"VCA is running at {url}  (Ctrl+C to stop)", flush=True)
     if not args.no_open:
         threading.Timer(0.6, webbrowser.open, args=(url,)).start()
     try:

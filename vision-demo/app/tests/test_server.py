@@ -308,6 +308,11 @@ class HttpTests(Fixture):
         except ValueError:
             return res.status, raw.decode("utf-8", "replace")
 
+    def test_agents_report_whether_git_is_installed(self):
+        self.assertIs(self.call("GET", "/api/agents")[1]["git"], True)
+        with mock.patch("shutil.which", return_value=None):
+            self.assertIs(self.call("GET", "/api/agents")[1]["git"], False)
+
     def test_rejects_other_hosts(self):
         self.assertEqual(self.call("GET", "/api/agents", host="evil.example")[0], 403)
 

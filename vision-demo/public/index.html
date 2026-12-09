@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VCA · Did your AI setup changes help you ship faster?</title>
-<meta name="claude:search" content="Landing page for VCA, a free tool that shows whether changes to an AI coding setup such as AGENTS.md or CLAUDE.md helped delivery. Visitors read why it runs on their own computer and copy three install commands for Windows, macOS or Linux. Clean white product page with a sample dashboard, install terminal and questions.">
+<meta name="claude:search" content="Landing page for VCA, a free tool that shows whether changes to an AI coding setup such as AGENTS.md or CLAUDE.md helped delivery. Visitors read why it runs on their own computer, download VCA.exe for Windows, or copy three install commands for macOS or Linux. Clean white product page with a sample dashboard, install terminal and questions.">
 
 <meta name="description" content="VCA shows what happened to your delivery after every change to your AI setup (AGENTS.md, CLAUDE.md, skills, rules). Free, runs on your computer, nothing uploaded.">
 <style>
@@ -63,6 +63,24 @@ section h2{font-size:38px;line-height:1.1;margin:10px 0 12px}
 .card p{margin:0;color:var(--ink-2);font-size:15px}
 .ic{display:inline-grid;place-items:center;width:38px;height:38px;border-radius:11px;background:var(--accent-soft);font-size:19px}
 /* install */
+.dl{margin-top:32px;border:1px solid var(--line);border-radius:20px;padding:26px 28px;box-shadow:var(--shadow);background:var(--paper)}
+.dl-main{display:flex;flex-wrap:wrap;align-items:center;gap:18px}
+.dl-main h3{font-size:20px;margin:0}
+.dl-main p{margin:2px 0 0;color:var(--muted);font-size:14px}
+.dl-main .btn{margin-left:auto}
+.dl-mark{flex:none;width:52px;height:52px;border-radius:14px;background:conic-gradient(from 210deg,var(--accent),#b9a9ff,#d97757,var(--accent));position:relative}
+.dl-mark::after{content:"";position:absolute;inset:16px;border-radius:5px;background:#fff}
+.btn.big{padding:14px 24px;font-size:16px}
+.dl-steps{margin:22px 0 0;padding:0;list-style:none;counter-reset:s;display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.dl-steps li{counter-increment:s;background:var(--soft);border-radius:14px;padding:14px 16px 14px 50px;position:relative;font-size:14px;color:var(--ink-2)}
+.dl-steps li::before{content:counter(s);position:absolute;left:14px;top:13px;width:24px;height:24px;border-radius:50%;background:var(--accent);color:#fff;font-weight:800;font-size:13px;display:grid;place-items:center}
+.dl-steps b{color:var(--ink)}
+.dl-foot{margin:16px 0 0;font-size:14px;color:var(--muted)} .dl-foot a{white-space:nowrap}
+.dl-other{margin:16px 0 0;padding:12px 14px;border-radius:12px;background:var(--accent-soft);font-size:14px}
+.dl.off .dl-main .btn,.dl.off .dl-steps,.dl.off .dl-foot{display:none}
+details.alt{margin-top:22px;padding:18px 22px}
+details.alt[open]{padding-bottom:26px}
+details.alt .install{margin-top:20px}
 .install{display:grid;grid-template-columns:.8fr 1.2fr;gap:40px;margin-top:32px;align-items:start}
 .need{padding:0;list-style:none;margin:0;display:grid;gap:12px}
 .need li{display:flex;gap:12px;align-items:flex-start;padding:14px 16px;border:1px solid var(--line);border-radius:14px}
@@ -120,6 +138,7 @@ footer{padding:28px 0 48px;color:var(--muted);font-size:14px;border-top:1px soli
 footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
 @media (max-width:900px){
   .hero,.install{grid-template-columns:1fr;gap:36px}
+  .dl-steps{grid-template-columns:1fr} .dl-main .btn{margin-left:0;width:100%;justify-content:center}
   .hero{padding-top:44px;padding-bottom:44px}
   .hero h1{font-size:42px}
   .why,.flow{grid-template-columns:1fr 1fr}
@@ -155,7 +174,7 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
       <h1>Did your AI setup changes help you ship faster?</h1>
       <p class="lead">Every time you edit AGENTS.md, CLAUDE.md, a skill or a rule, VCA shows what happened to your delivery in the six weeks after. When it’s too early to tell, it says so.</p>
       <div class="cta">
-        <a class="btn primary" href="#install">Install in 2 minutes →</a>
+        <a class="btn primary" href="#install">Get VCA, free →</a>
         <a class="btn ghost" href="#how">See how it works</a>
       </div>
       <ul class="facts">
@@ -189,7 +208,7 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
       <div class="why">
         <div class="card"><span class="ic" aria-hidden="true">🔒</span><h3>Private by design</h3><p>VCA only listens on 127.0.0.1, so no other computer can reach it. Prompts, replies and code never reach the page.</p></div>
         <div class="card"><span class="ic" aria-hidden="true">📖</span><h3>Read-only</h3><p>It reads agent history and git logs. It never writes to them, changes your repo or installs anything into your editor.</p></div>
-        <div class="card"><span class="ic" aria-hidden="true">⚡</span><h3>Nothing to set up</h3><p>Plain Python, no packages to install, no account, no API keys. Close the terminal and it’s gone.</p></div>
+        <div class="card"><span class="ic" aria-hidden="true">⚡</span><h3>Nothing to set up</h3><p>One download, no account, no API keys. Close its window and it’s gone.</p></div>
       </div>
     </div>
   </section>
@@ -197,8 +216,27 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
   <section id="install" aria-labelledby="install-title">
     <div class="wrap">
       <span class="eyebrow">Install</span>
-      <h2 id="install-title">Up and running in three commands</h2>
-      <p class="sub">Run these in a terminal. VCA opens in your browser by itself.</p>
+      <h2 id="install-title">Download, double-click, done</h2>
+      <p class="sub">One file. No Python, no terminal, no account. VCA opens in your browser by itself.</p>
+      <div class="dl">
+        <div class="dl-main">
+          <span class="dl-mark" aria-hidden="true"></span>
+          <div>
+            <h3>VCA for Windows</h3>
+            <p>VCA.exe · about 10 MB · Windows 10 and 11</p>
+          </div>
+          <a class="btn primary big" id="dl-btn" href="https://github.com/PaceFlow/ai-engineering-analytics/releases/download/vca-preview/VCA.exe">Download VCA.exe</a>
+        </div>
+        <ol class="dl-steps">
+          <li><b>Open VCA.exe</b> from your Downloads folder.</li>
+          <li><b>If Windows says “Windows protected your PC”,</b> click <b>More info</b>, then <b>Run anyway</b>. VCA is new, so Windows doesn’t know it yet. It only reads files on your computer and never uploads anything.</li>
+          <li><b>VCA opens in your browser.</b> A small window stays open behind it. Close that window when you’re done to stop VCA.</li>
+        </ol>
+        <p class="dl-foot">You also need <b>git</b>, which most developers already have; VCA tells you if it’s missing. Next time, just open VCA.exe again. Already open? <a href="http://127.0.0.1:8787" target="_blank" rel="noopener">Go to VCA →</a></p>
+        <p class="dl-other" hidden><b>A ready-made download for macOS and Linux is coming.</b> For now, install with three commands below. It takes about two minutes.</p>
+      </div>
+      <details class="alt" id="cmd-install">
+        <summary>Or install with commands (needs Python and git)</summary>
       <div class="install">
         <div>
           <h3 style="font-size:18px;margin-bottom:12px">You’ll need</h3>
@@ -225,7 +263,7 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
             </ol>
             <p class="after"><b>Your browser opens VCA at 127.0.0.1:8787.</b> Keep the terminal open while you use it; press Ctrl+C to stop. Next time, open a terminal and run steps 2 and 3.</p>
           </div>
-          <div class="open">Already started it? <a class="btn ghost" href="http://127.0.0.1:8787" target="_blank" rel="noopener">Open VCA →</a><span>Works only while the terminal says “VCA is running”.</span></div>
+          <div class="open">Already started it? <a class="btn ghost" href="http://127.0.0.1:8787" target="_blank" rel="noopener">Open VCA →</a><span>Works only while VCA is running.</span></div>
           <div class="help" id="help">
             <h3>If something goes wrong</h3>
             <dl>
@@ -243,6 +281,7 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
           </div>
         </div>
       </div>
+      </details>
     </div>
   </section>
 
@@ -284,7 +323,8 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
         <details><summary>What does VCA actually read?</summary><p>Session dates and token counts from your agents’ history, and commit history from git. The page only ever receives numbers: dates, counts and tokens. Prompts, replies and code are never shown or sent anywhere.</p></details>
         <details><summary>How does it decide whether a change helped?</summary><p>It compares the six weeks before and after each change: tasks finished, time per task, share of fixes and commits landed. It only gives a verdict with at least five finished tasks on each side and no other change within 14 days. Otherwise it tells you it’s too early.</p></details>
         <details><summary>Does it work for my whole team?</summary><p>VCA sees one computer: your sessions and your git history. Commits from teammates count, but their AI sessions don’t, because those are on their computers.</p></details>
-        <details><summary>How do I remove it?</summary><p>Stop it with Ctrl+C and delete the folder you cloned. VCA keeps nothing else on your computer, except your choices saved in the browser.</p></details>
+        <details><summary>Why does Windows warn me about VCA.exe?</summary><p>Windows warns about any new program it hasn’t seen many people run, unless the maker has paid for a signing certificate. VCA doesn’t have one yet. Click More info, then Run anyway. VCA only reads files on your computer and serves the page to your own browser; nothing is uploaded.</p></details>
+        <details><summary>How do I remove it?</summary><p>Close the VCA window and delete VCA.exe. If you installed with commands, press Ctrl+C and delete the folder you cloned. VCA keeps nothing else on your computer, except your choices saved in the browser.</p></details>
       </div>
     </div>
   </section>
@@ -330,7 +370,14 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
     });
   });
   const p = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '').toLowerCase();
-  pick(p.includes('mac') ? 'mac' : p.includes('linux') && !/android/.test(navigator.userAgent.toLowerCase()) ? 'linux' : 'win');
+  const os = p.includes('mac') ? 'mac' : p.includes('linux') && !/android/.test(navigator.userAgent.toLowerCase()) ? 'linux' : 'win';
+  pick(os);
+  // The ready-made program is Windows-only for now: elsewhere, lead with the commands.
+  if (os !== 'win') {
+    document.querySelector('.dl').classList.add('off');
+    document.querySelector('.dl-other').hidden = false;
+    document.getElementById('cmd-install').open = true;
+  }
 
   document.querySelectorAll('.copy').forEach(b => b.addEventListener('click', async () => {
     const text = b.previousElementSibling.textContent;

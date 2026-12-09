@@ -107,10 +107,23 @@ function setCrumbs(extra) {
 }
 
 // ------------------------------------------------------------------ 1. welcome
+// Shown when git isn't installed: without it no folder can be read as a project.
+function gitBanner(redraw) {
+  if (S.git !== false) return null;
+  const again = h('button', {class: 'btn dark small', type: 'button', onclick: async () => {
+    again.disabled = true; again.textContent = 'Checking…';
+    try { S.git = (await api('/api/agents')).git !== false; } catch (e) { /* keep the banner */ }
+    if (S.git) { S.scan = null; redraw(); } else { again.disabled = false; again.textContent = 'Check again'; }
+  }}, 'Check again');
+  return h('div', {class: 'banner', role: 'alert'},
+    h('span', {}, h('b', {}, 'VCA needs git, and it isn’t installed on this computer. '), 'Git keeps your project’s history, which is where finished work shows up. Install it, then check again.'),
+    h('span', {class: 'row', style: {gap: '8px'}}, h('a', {class: 'btn ghost small', href: 'https://git-scm.com/downloads', target: '_blank', rel: 'noopener'}, 'Get git ↗'), again));
+}
+
 async function viewWelcome() {
   if (!S.agents) {
     mount(h('div', {class: 'wrap'}, h('p', {class: 'muted'}, 'Checking this computer for coding agents…')));
-    try { S.agents = (await api('/api/agents')).agents; } catch (e) { return mount(errorBox(e)); }
+    try { const r = await api('/api/agents'); S.agents = r.agents; S.git = r.git !== false; } catch (e) { return mount(errorBox(e)); }
   }
   if (!S.picked) {
     const saved = store.get('agents', null);
@@ -163,7 +176,7 @@ async function viewWelcome() {
   }
 
   sync();
-  mount(h('div', {class: 'wrap fade-in'}, stepper(1),
+  mount(h('div', {class: 'wrap fade-in'}, stepper(1), gitBanner(viewWelcome),
     h('div', {class: 'hero'},
       h('div', {},
         h('span', {class: 'eyebrow'}, 'Welcome to VCA'),
@@ -288,7 +301,8 @@ async function viewProjects() {
       }}, 'Forget this folder') : null);
   }
   draw();
-  mount(h('div', {class: 'wrap fade-in'}, stepper(3),
+  if (S.git === undefined) { try { S.git = (await api('/api/agents')).git !== false; } catch (e) { /* the scan will report it */ } }
+  mount(h('div', {class: 'wrap fade-in'}, stepper(3), gitBanner(viewProjects),
     h('span', {class: 'eyebrow'}, 'Step 3'),
     h('h1', {style: {fontSize: '40px', marginTop: '8px'}}, 'Pick a project to track'),
     h('p', {class: 'lead'}, 'These are the folders your agents have worked in. VCA can track the ones with git history, because that’s where finished work shows up.'),

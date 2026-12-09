@@ -10,6 +10,25 @@ python vision-demo/app/server.py
 
 Your browser opens http://127.0.0.1:8787 by itself (`--no-open` to skip that, `--port` to pick another port). Starting it a second time just opens the running copy. Python 3.10+ and git are the only requirements (standard library only).
 
+## Ready-made Windows program
+
+Users who don't want Python or a terminal download `VCA.exe` and double-click it. It starts
+the same server, opens the browser, and shows a small window that stops VCA when closed. Git is
+still needed on the computer; the page shows a banner with a link when it's missing.
+
+Build it on Windows (PyInstaller can't cross-compile, so build macOS and Linux versions on those):
+
+```
+python -m pip install pyinstaller
+python vision-demo/app/build_exe.py
+```
+
+This writes `vision-demo/app/dist/VCA.exe` (about 10 MB, ignored by git). The public page
+downloads it from the GitHub release tagged `vca-preview`, so upload each new build there as
+`VCA.exe`. That tag doesn't match `v*.*.*`, so it doesn't start the product release workflow.
+The file isn't code-signed, so Windows SmartScreen shows "Windows protected your PC" until it is;
+the page tells users to click More info, then Run anyway.
+
 ## Public page
 
 `vision-demo/public/index.html` is the page a new user finds first: what VCA does, why it runs on your own computer, and the install steps for Windows, macOS and Linux. It's one static file with no dependencies, so it can be hosted anywhere (GitHub Pages, for example). To preview it locally:
