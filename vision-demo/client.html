@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Team Delivery Check-up</title>
+<style>
+/* VOICE work, for clients who don't write code: calm, plain, confident
+   IDEA a health check-up sheet: each question gets a verdict light, then the reading behind it
+   PICTURE the check-up sheet itself, drawn large: five questions, five lights, five plain answers
+   COLOUR white ground, deep ink, one warm yellow slab behind the key figure; green, amber, red, grey only as verdict lights
+   TYPE system display face (Segoe UI Variable / SF Pro) at heavy weights, same face for text, works offline
+   LAYOUT laptop: answer headline across the top with the key figure slab at right, the sheet full width beneath; phone: stacked */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1216);--ink:light-dark(#101418,#eef1f4);--mute:light-dark(#56606b,#a3adb8);--rule:light-dark(#e3e6ea,#262c33);--soft:light-dark(#f4f5f7,#171b21);--sun:light-dark(#ffd84a,#ffd84a);--sunink:#101418;--go:light-dark(#18794e,#4cc38a);--wait:light-dark(#b25e00,#f5a524);--stop:light-dark(#c8371e,#ff6b52);--off:light-dark(#8a939c,#6b747d);--build:light-dark(#101418,#eef1f4);--fix:light-dark(#c8371e,#ff6b52);--keep:light-dark(#9aa3ad,#6b747d);--none:light-dark(#e3e6ea,#2a3038)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Segoe UI Variable Text","Segoe UI",-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,.fig-n{font-family:"Segoe UI Variable Display","Segoe UI",-apple-system,"SF Pro Display",system-ui,sans-serif;letter-spacing:-.02em;line-height:1.05;margin:0;text-wrap:balance}
+h1{font-size:clamp(36px,5vw,56px);font-weight:800;max-width:17ch}
+h2{font-size:clamp(28px,3.4vw,40px);font-weight:800;max-width:22ch;margin-bottom:14px}
+h3{font-size:19px;font-weight:700;margin:0 0 4px}
+p{margin:0 0 14px;max-width:62ch}
+.band{padding:clamp(32px,5vw,80px) max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+.band+.band{border-top:1px solid var(--rule)}
+.bar-top{display:flex;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;font-size:15px;color:var(--mute);padding:16px max(5vw,16px);border-bottom:1px solid var(--rule)}
+.bar-top b{color:var(--ink)}
+.hero{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:clamp(24px,5vw,64px);align-items:end}
+.lede{font-size:20px;color:var(--mute);margin-top:18px}
+.slab{background:var(--sun);color:var(--sunink);padding:clamp(22px,3vw,34px)}
+.slab .fig-n{font-size:clamp(64px,8vw,96px);font-weight:800;white-space:nowrap;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.slab .unit{font-size:clamp(24px,2.6vw,32px);font-weight:700;letter-spacing:-.01em}
+.slab p{margin:8px 0 0;font-size:17px;font-weight:600}
+.slab small{display:block;margin-top:10px;font-size:14px;opacity:.75}
+.sheet{margin-top:clamp(28px,4vw,48px);border-top:3px solid var(--ink)}
+.row{display:grid;grid-template-columns:minmax(0,1.1fr) 11em minmax(0,1.6fr);gap:12px 28px;padding:20px 0;border-bottom:1px solid var(--rule);align-items:center;text-decoration:none;color:inherit}
+a.row:hover .q,a.row:focus-visible .q{text-decoration:underline;text-underline-offset:4px}
+a.row:focus-visible{outline:3px solid var(--sun);outline-offset:4px}
+.q{font-size:clamp(19px,2vw,23px);font-weight:700;line-height:1.25}
+.light{display:inline-flex;align-items:center;gap:10px;font-weight:700;font-size:16px;white-space:nowrap}
+.light i{width:18px;height:18px;border-radius:50%;flex:none;background:currentColor;box-shadow:0 0 0 5px color-mix(in srgb,currentColor 18%,transparent)}
+.go{color:var(--go)}.wait{color:var(--wait)}.stop{color:var(--stop)}.off{color:var(--off)}
+.off i{background:none;border:2.5px solid currentColor;box-shadow:none}
+.info{color:var(--ink)}
+.a{color:var(--mute);font-size:16px;line-height:1.45}
+.a b{color:var(--ink)}
+.sec{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:clamp(24px,5vw,72px);align-items:start}
+.tag{margin-bottom:14px}
+.hbars{display:grid;gap:14px}
+.hb{display:grid;grid-template-columns:9.5em minmax(0,1fr) 3em;gap:14px;align-items:center;font-size:16px}
+.hb .t{height:34px;background:var(--soft);position:relative}
+.hb .t i{position:absolute;inset:0 auto 0 0;background:var(--ink)}
+.hb.dim .t i{background:var(--off)}
+.hb .v{font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+.note{font-size:15px;color:var(--mute);margin-top:16px}
+.stackbar{display:flex;height:64px;margin-bottom:18px}
+.stackbar div{height:100%}
+.keys{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 28px}
+.key{border-top:4px solid;padding-top:10px}
+.key .fig-n{font-size:34px;font-weight:800}
+.key p{margin:2px 0 0;font-size:15px;color:var(--mute)}
+.fig{position:relative;min-height:300px;margin-top:8px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+svg text{font:14px "Segoe UI",system-ui,sans-serif;fill:var(--mute);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+svg text.k{fill:var(--ink);font-weight:700}
+.dots{display:grid;grid-template-columns:repeat(auto-fill,minmax(14px,1fr));gap:5px;margin:6px 0 16px}
+.dots i{aspect-ratio:1;border-radius:50%;background:var(--none)}
+.dots i.on{background:var(--ink)}
+.legend{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:15px;color:var(--mute)}
+.legend span{display:inline-flex;align-items:center;gap:8px}
+.legend i{width:12px;height:12px;border-radius:50%;display:inline-block}
+.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin-top:24px;counter-reset:s}
+.step{background:var(--soft);padding:24px}
+.step .w{font-size:14px;color:var(--mute);font-weight:600;margin-bottom:6px}
+.step p{font-size:16px;margin:0}
+.gloss{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 48px;margin-top:20px}
+.gloss div{padding:14px 0;border-bottom:1px solid var(--rule)}
+.gloss dt{font-weight:700}
+.gloss dd{margin:2px 0 0;color:var(--mute);font-size:16px}
+footer{font-size:15px;color:var(--mute)}
+@media(max-width:900px){.hero,.sec{grid-template-columns:minmax(0,1fr)}.row{grid-template-columns:minmax(0,1fr) auto}.row .a{grid-column:1/-1}.steps{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.gloss,.keys{grid-template-columns:minmax(0,1fr)}.hb{grid-template-columns:7.5em minmax(0,1fr) 2.5em;font-size:15px}.row{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:no-preference){.hb .t i{animation:grow .8s ease-out both}@keyframes grow{from{width:0}}}
+</style>
+</head>
+<body>
+<div class="bar-top"><span><b>Team delivery check-up</b></span><span id="period"></span></div>
+
+<header class="band"><div class="wrap">
+  <div class="hero">
+    <div>
+      <h1 id="headline">Your team finishes work fast</h1>
+      <p class="lede" id="lede"></p>
+    </div>
+    <div class="slab"><div class="fig-n" id="slabN"></div><p>is the typical time from starting a change to finishing it</p><small id="slabS"></small></div>
+  </div>
+  <div class="sheet" id="sheet" aria-label="Check-up summary"></div>
+</div></header>
+
+<section class="band" id="speed"><div class="wrap sec">
+  <div><div class="tag" id="t-speed"></div><h2 id="h-speed"></h2><p id="p-speed"></p></div>
+  <div><div class="hbars" id="speedBars"></div><p class="note" id="n-speed"></p></div>
+</div></section>
+
+<section class="band" id="mix"><div class="wrap sec">
+  <div><div class="tag" id="t-mix"></div><h2 id="h-mix"></h2><p id="p-mix"></p></div>
+  <div><div class="stackbar" id="mixBar" role="img"></div><div class="keys" id="mixKeys"></div></div>
+</div></section>
+
+<section class="band" id="changes"><div class="wrap">
+  <div class="sec">
+    <div><div class="tag" id="t-chg"></div><h2 id="h-chg"></h2></div>
+    <div><p id="p-chg"></p><p id="p-chg2"></p></div>
+  </div>
+  <div class="fig" id="timeline"><svg role="img" aria-label="Work saved each month, with the dates the AI instructions changed"></svg></div>
+  <div class="legend" style="margin-top:14px"><span><i style="background:var(--keep)"></i>Pieces of work saved that month</span><span><i style="background:var(--stop)"></i>AI instructions changed</span></div>
+</div></section>
+
+<section class="band" id="trust"><div class="wrap sec">
+  <div><div class="tag" id="t-trust"></div><h2 id="h-trust"></h2><p id="p-trust"></p><p id="p-trust2"></p></div>
+  <div><div class="dots" id="dots" role="img"></div><div class="legend"><span><i style="background:var(--ink)"></i><span id="l-on"></span></span><span><i style="background:var(--none)"></i><span id="l-off"></span></span></div></div>
+</div></section>
+
+<section class="band" id="cost"><div class="wrap sec">
+  <div><div class="tag" id="t-cost"></div><h2 id="h-cost">What does the AI cost per finished change?</h2><p id="p-cost"></p><p id="p-cost2"></p></div>
+  <div id="costBody"></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>What happens next</h2>
+  <p>Three steps turn "too early to tell" into a clear answer.</p>
+  <div class="steps">
+    <div class="step"><div class="w">Now</div><h3>Label work clearly</h3><p>The team names every piece of work after the task it belongs to. Their AI assistants are told to do the same.</p></div>
+    <div class="step"><div class="w">In 4 weeks</div><h3>Check again</h3><p>Run this check-up again. We expect most work to be traceable, up from about a quarter today.</p></div>
+    <div class="step"><div class="w">After that</div><h3>Judge each AI change</h3><p>Space out changes to the AI's instructions so each one can be judged on its own, and add cost.</p></div>
+  </div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>Words in this report</h2>
+  <dl class="gloss">
+    <div><dt>Piece of work</dt><dd>One saved step of progress on the code. A change is usually made of several.</dd></div>
+    <div><dt>Finished change</dt><dd>A complete task that was reviewed and added to the product, like a new feature or a fix.</dd></div>
+    <div><dt>AI instructions</dt><dd>The written guidance the team's AI assistants follow: how to work, what to check, what to avoid.</dd></div>
+    <div><dt>Too early to tell</dt><dd>There isn't enough work before and after a change to compare fairly. We say so rather than guess.</dd></div>
+  </dl>
+</div></section>
+
+<footer class="band"><div class="wrap" id="foot"></div></footer>
+
+<script>
+{
+const D=/*__DATA__*/null;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const dt=s=>new Date(s+'T00:00:00Z');
+const fmt=(s,o)=>dt(s).toLocaleDateString('en-GB',Object.assign({timeZone:'UTC'},o));
+const longD=s=>fmt(s,{day:'numeric',month:'long',year:'numeric'});
+const pct=x=>Math.round(x*100)+'%';
+const time=d=>{if(d==null)return'unknown';const m=d*1440;if(m<60)return Math.max(1,Math.round(m))+' minutes';if(d<1)return Math.round(m/60)+' hours';return Math.round(d)+(Math.round(d)===1?' day':' days')};
+const words=n=>['no','one','two','three','four','five','six','seven','eight','nine','ten'][n]??String(n);
+const cap=s=>s.charAt(0).toUpperCase()+s.slice(1);
+const S=D.summary,T=D.tasks,E=D.events,M=S.mix,U=D.usage;
+const money=v=>v==null?'unknown':v<1?'$'+v.toFixed(2):v<100?'$'+v.toFixed(v<10?2:0):'$'+Math.round(v).toLocaleString('en-US');
+const LIGHT={go:'go',wait:'wait',stop:'stop',off:'off',info:'info'};
+const light=(k,label)=>`<span class="light ${LIGHT[k]}"><i></i>${esc(label)}</span>`;
+
+/* derived answers */
+const known=T.filter(t=>t.cycle_days!=null);
+const med=S.median_cycle_days;
+const speedK=med==null?'off':med<1?'go':med<7?'wait':'stop';
+const speedL={go:'Fast',wait:'Steady',stop:'Slow',off:'Unknown'}[speedK];
+const sameDay=known.filter(t=>t.cycle_days<1).length,slow=known.filter(t=>t.cycle_days>=7).length;
+
+const labelled=M.feature+M.defect+M.chore+M.rework;
+const fixShare=labelled?(M.defect+M.rework)/labelled:null;
+const buildShare=labelled?M.feature/labelled:null;
+const mixK=fixShare==null?'off':fixShare<.3?'go':fixShare<.5?'wait':'stop';
+const mixL={go:'Healthy',wait:'Worth watching',stop:'Mostly fixing',off:'Unknown'}[mixK];
+
+const judged=E.filter(e=>!['Confounded','Insufficient evidence'].includes(e.verdict));
+const close=E.filter(e=>e.verdict==='Confounded').length,thin=E.length-close-judged.length;
+const chgK=judged.length?'go':'wait',chgL=judged.length?'Some answers':'Too early to tell';
+
+const cov=S.task_coverage;
+const trustK=cov>=.8?'go':cov>=.5?'wait':'stop',trustL={go:'Reliable',wait:'Partly',stop:'Not yet'}[trustK];
+
+/* header */
+$('period').textContent=`${fmt(D.source.first_day,{month:'long',year:'numeric'})} to ${fmt(D.source.last_day,{month:'long',year:'numeric'})}`;
+$('headline').textContent=speedK==='go'?`Your team finishes work fast, but it's too early to say if the AI changes help`:`It's too early to say if the AI changes help`;
+$('lede').textContent=`We looked at every piece of work saved by the team over ${Math.round((dt(D.source.last_day)-dt(D.source.first_day))/864e5/30)} months and answered five questions. Here is the short version.`;
+{const [num,...unit]=time(med).split(' ');$('slabN').innerHTML=`${esc(num)}<span class="unit">${esc(unit.join(' '))}</span>`;}
+$('slabS').textContent=`Based on ${known.length} finished changes`;
+
+const rows=[
+ ['#speed','How fast does work get finished?',speedK,speedL,`<b>${cap(words(sameDay))} of ${known.length}</b> finished changes were done the same day they started.`],
+ ['#mix','What is the team spending time on?',mixK,mixL,`<b>${pct(M.feature/S.commits)}</b> of work builds new things; <b>${pct((M.defect+M.rework)/S.commits)}</b> fixes problems.`],
+ ['#changes','Did the AI instruction changes help?',chgK,chgL,`The instructions changed <b>${words(E.length)} times</b>. None can be judged fairly yet.`],
+ ['#trust','Can we trust these numbers?',trustK,trustL,`Only <b>${pct(cov)}</b> of work can be traced to the task it belongs to. That is fixable.`],
+ ['#cost','What does the AI cost?',U&&U.median_task_cost_usd!=null?'info':'off',U&&U.median_task_cost_usd!=null?'Measured':'Not measured yet',U&&U.median_task_cost_usd!=null?`A typical finished change used <b>${money(U.median_task_cost_usd)}</b> of AI.`:'Waiting for the team\'s AI usage records.'],
+];
+$('sheet').innerHTML=rows.map(([h,q,k,l,a])=>`<a class="row" href="${h}"><span class="q">${esc(q)}</span>${light(k,l)}<span class="a">${a}</span></a>`).join('');
+
+/* speed */
+$('t-speed').innerHTML=light(speedK,speedL);
+$('h-speed').textContent=`Most changes are finished within a day`;
+$('p-speed').textContent=`The typical change takes ${time(med)} from first step to done. ${cap(words(slow))} took longer than a week, which is normal for larger pieces of work.`;
+const buckets=[['Under an hour',t=>t<1/24],['Same day',t=>t>=1/24&&t<1],['1 to 7 days',t=>t>=1&&t<7],['Over a week',t=>t>=7]].map(([l,f])=>[l,known.filter(t=>f(t.cycle_days)).length]);
+const unknownN=T.length-known.length,maxB=Math.max(...buckets.map(b=>b[1]),unknownN);
+$('speedBars').innerHTML=buckets.map(([l,n])=>`<div class="hb"><span>${l}</span><span class="t"><i style="width:${n/maxB*100}%"></i></span><span class="v">${n}</span></div>`).join('')+`<div class="hb dim"><span>Not recorded</span><span class="t"><i style="width:${unknownN/maxB*100}%"></i></span><span class="v">${unknownN}</span></div>`;
+$('n-speed').textContent=`Number of finished changes. For ${words(unknownN)} changes the start time wasn't recorded, so they're left out rather than guessed.`;
+
+/* mix */
+$('t-mix').innerHTML=light(mixK,mixL);
+$('h-mix').textContent=`Fixing problems takes ${pct((M.defect+M.rework)/S.commits)} of the work. The rest is mostly building and upkeep`;
+$('p-mix').textContent=`Even counting only the work that has a clear label, fixing is ${pct(fixShare)}, and under 30% is generally healthy. ${pct(M.unclassified/S.commits)} of work had no clear label, so this picture will sharpen once labelling improves.`;
+const parts=[['Building new things',M.feature,'--build'],['Fixing problems',M.defect+M.rework,'--fix'],['Upkeep and tidying',M.chore,'--keep'],['Not labelled',M.unclassified,'--none']];
+$('mixBar').setAttribute('aria-label',parts.map(p=>`${p[0]} ${p[1]}`).join(', '));
+$('mixBar').innerHTML=parts.map(([l,n,c])=>`<div title="${esc(l)}" style="width:${n/S.commits*100}%;background:var(${c})"></div>`).join('');
+$('mixKeys').innerHTML=parts.map(([l,n,c])=>`<div class="key" style="border-color:var(${c})"><div class="fig-n">${pct(n/S.commits)}</div><p>${esc(l)}, ${n} pieces</p></div>`).join('');
+
+/* AI changes */
+$('t-chg').innerHTML=light(chgK,chgL);
+$('h-chg').textContent=judged.length?`Some AI changes can be judged`:`The AI instructions changed ${words(E.length)} times. It's too early to judge any of them`;
+$('p-chg').textContent=`To know if a change helped, we compare the six weeks before it with the six weeks after. That only works when there is enough work on both sides and nothing else changed at the same time.`;
+$('p-chg2').textContent=`${cap(words(close))} changes happened within two weeks of each other, so their effects are mixed together. The other ${words(thin)} had too little finished work around them to compare.`;
+const months=[];{let d=dt(D.source.first_day);d.setUTCDate(1);const end=dt(D.source.last_day);while(d<=end){months.push(d.toISOString().slice(0,7));d.setUTCMonth(d.getUTCMonth()+1)}}
+const per=Object.fromEntries(months.map(m=>[m,0]));D.weeks.forEach(w=>{const n=w.feature+w.defect+w.chore+w.rework+w.unclassified;const m=w.week.slice(0,7);if(m in per)per[m]+=n});
+function drawTL(){
+  const s=$('timeline').querySelector('svg'),W=s.clientWidth,H=s.clientHeight,ml=8,mr=8,top=46,mb=30,n=months.length,bw=(W-ml-mr)/n;
+  const mx=Math.max(...Object.values(per)),y=v=>H-mb-v/mx*(H-mb-top);
+  let g='';
+  months.forEach((m,i)=>{const x=ml+i*bw,v=per[m];g+=`<rect x="${x+bw*.12}" y="${y(v)}" width="${bw*.76}" height="${H-mb-y(v)}" fill="var(--keep)" rx="2"/>`;
+    if(W>=520||i%2===0)g+=`<text x="${x+bw/2}" y="${H-8}" text-anchor="middle">${fmt(m+'-01',{month:'short'})}</text>`;
+    if(v)g+=`<text x="${x+bw/2}" y="${y(v)-6}" text-anchor="middle">${v}</text>`});
+  const xOf=d=>{const t=dt(d),i=months.indexOf(d.slice(0,7)),dim=new Date(Date.UTC(t.getUTCFullYear(),t.getUTCMonth()+1,0)).getUTCDate();return ml+i*bw+(t.getUTCDate()-.5)/dim*bw};
+  let last=-99,lvl=0;
+  E.forEach(e=>{const x=xOf(e.date);lvl=x-last<16?lvl+1:0;last=x;const fy=8+lvl*0;
+    g+=`<line x1="${x}" x2="${x}" y1="${top-18}" y2="${H-mb}" stroke="var(--stop)" stroke-width="2"/><path d="M${x} ${top-30}h12l-4 5 4 5h-12z" fill="var(--stop)"/>`});
+  const cl=E.filter(e=>e.verdict==='Confounded');
+  if(cl.length>1){const a=xOf(cl[0].date),b=xOf(cl[cl.length-1].date);g+=`<text class="k" x="${b+18}" y="${top-20}">${cl.length} changes in ${Math.round((dt(cl[cl.length-1].date)-dt(cl[0].date))/864e5)+1} days</text>`}
+  g+=`<line x1="${ml}" x2="${W-mr}" y1="${H-mb}" y2="${H-mb}" stroke="var(--ink)"/>`;
+  s.innerHTML=g;
+}
+
+/* cost */
+if(U&&U.median_task_cost_usd!=null){
+  $('t-cost').innerHTML=light('info','Measured');
+  $('h-cost').textContent=`A typical finished change uses ${money(U.median_task_cost_usd)} of AI`;
+  $('p-cost').textContent=`We measured ${U.sessions} AI working sessions shared by ${U.contributors.join(', ')}, costing ${money(U.total_cost_usd)} in total.`;
+  $('p-cost2').textContent=U.landed_share==null?'':`${pct(U.landed_share)} of that spend ended up in finished work. The rest went into exploring, trying ideas and work that isn't finished yet, which is normal.`;
+  const costed=T.filter(t=>t.ai&&t.ai.cost_complete).map(t=>t.ai.cost_usd);
+  const cb=[['Under $1',c=>c<1],['$1 to $5',c=>c>=1&&c<5],['$5 to $20',c=>c>=5&&c<20],['Over $20',c=>c>=20]].map(([l,f])=>[l,costed.filter(f).length]);
+  const none=T.length-costed.length,mx=Math.max(...cb.map(b=>b[1]),none,1);
+  $('costBody').innerHTML=`<div class="hbars">${cb.map(([l,n])=>`<div class="hb"><span>${l}</span><span class="t"><i style="width:${n/mx*100}%"></i></span><span class="v">${n}</span></div>`).join('')}<div class="hb dim"><span>No AI record</span><span class="t"><i style="width:${none/mx*100}%"></i></span><span class="v">${none}</span></div></div><p class="note">Number of finished changes by AI cost. "No AI record" means no shared usage covers that change, not that it was free.</p>`;
+}else{
+  $('t-cost').innerHTML=light('off','Not measured yet');
+  $('p-cost').textContent=U?`We received usage records from ${U.contributors.join(', ')}, but none of them cover the finished changes in this report yet.`:`This needs each engineer's AI usage records, which haven't been shared yet.`;
+  $('p-cost2').textContent=`We have left it blank on purpose instead of guessing.`;
+  $('costBody').innerHTML=`<div class="step"><h3>How we'll fill this in</h3><p>Each engineer runs one command on their own computer and shares a small file of numbers: tokens and cost per AI session, and which finished work each session wrote. No conversations, code or personal details are shared.</p></div>`;
+}
+
+/* trust */
+$('t-trust').innerHTML=light(trustK,trustL);
+$('h-trust').textContent=`Only ${pct(cov)} of work can be traced to its task`;
+$('p-trust').textContent=`Each dot is one piece of work saved by the team. Dark dots can be traced to the task they belong to. Light dots can't, because they weren't labelled with a task.`;
+$('p-trust2').textContent=`This is the main thing holding the report back, and it's cheap to fix: two simple naming habits for the team and its AI assistants. We aim for 80% within four weeks.`;
+$('dots').setAttribute('aria-label',`${S.linked_commits} of ${S.commits} pieces of work can be traced to a task`);
+$('dots').innerHTML=Array.from({length:S.commits},(_,i)=>`<i${i<S.linked_commits?' class="on"':''}></i>`).join('');
+$('l-on').textContent=`Traced to a task (${S.linked_commits})`;
+$('l-off').textContent=`Not traceable yet (${S.commits-S.linked_commits})`;
+
+$('foot').textContent=`Every number comes from the team's own work records between ${longD(D.source.first_day)} and ${longD(D.source.last_day)}. Nothing is estimated or made up. Where something can't be measured, the report says so.`;
+
+const ro=new ResizeObserver(drawTL);ro.observe($('timeline'));
+}
+</script>
+</body>
+</html>
