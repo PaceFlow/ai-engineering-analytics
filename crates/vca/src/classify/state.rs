@@ -410,6 +410,7 @@ pub fn task_state(
     task_turns: &[i64],
     commits_after: i64,
     subagents: i64,
+    commit_signals: &super::heuristic::TaskCommitSignals,
     level: Level,
 ) -> BuiltState {
     let selected: Vec<&TurnFacts> = turns
@@ -450,6 +451,20 @@ pub fn task_state(
         (Some(start), Some(end)) => (end - start) / 60_000,
         _ => 0,
     };
+    let branch_name = commit_signals.branch.as_deref().map(|branch| {
+        let (text, count) = redact(&head_tail(branch, 80));
+        redactions += count;
+        text
+    });
+    let commit_subjects: Vec<String> = commit_signals
+        .commit_subjects
+        .iter()
+        .map(|subject| {
+            let (text, count) = redact(&head_tail(subject, 120));
+            redactions += count;
+            text
+        })
+        .collect();
     let evidence = json!({
         "files_edited": files.len(),
         "validations": validations,
@@ -458,6 +473,9 @@ pub fn task_state(
         "compactions": compactions,
         "runtime_outcomes": selected.iter().flat_map(|t|t.runtime_outcomes.iter()).collect::<Vec<_>>(),
         "runtime_outcome_is_goal_completion": false,
+        "branch_name": branch_name,
+        "commit_subjects": commit_subjects,
+        "linked_issue_has_bug_label": commit_signals.issue_bug_label,
     });
 
     let build = |level: Level,
@@ -706,7 +724,15 @@ mod tests {
             })
             .collect();
         let all: Vec<i64> = (0..60).collect();
-        let built = task_state("claude", &turns, &all, 0, 0, Level::Conversation);
+        let built = task_state(
+            "claude",
+            &turns,
+            &all,
+            0,
+            0,
+            &crate::classify::heuristic::TaskCommitSignals::default(),
+            Level::Conversation,
+        );
         assert!(built.est_tokens <= HARD_CAP_TOKENS, "{}", built.est_tokens);
         let transcript = built.state["transcript"].as_array().unwrap();
         assert!(
@@ -724,7 +750,15 @@ mod tests {
             assistant: "reply".into(),
             ..TurnFacts::default()
         }];
-        let built = task_state("codex", &turns, &[0], 0, 0, Level::EvidenceOnly);
+        let built = task_state(
+            "codex",
+            &turns,
+            &[0],
+            0,
+            0,
+            &crate::classify::heuristic::TaskCommitSignals::default(),
+            Level::EvidenceOnly,
+        );
         assert!(!built.state.to_string().contains("secret plan"));
     }
 }

@@ -308,6 +308,39 @@ fn bug_labeled_commit_shas(conn: &Connection) -> Result<BTreeSet<(String, String
     Ok(rows.into_iter().collect())
 }
 
+/// Same as `bug_labeled_commit_shas`, filtered to `(repo_root, commit_sha)`
+/// pairs of interest, for callers (`classify::run`) that only need signals
+/// for one session's commits rather than the whole database. Filters by
+/// `commit_sha` alone (SHAs collide across repos only in theory); callers
+/// still check the resolved repo_key before trusting a match.
+pub(crate) fn bug_labeled_commit_shas_among(
+    conn: &Connection,
+    shas: &[(String, String)],
+) -> Result<BTreeSet<(String, String)>> {
+    if shas.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let placeholders = shas.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!(
+        "SELECT lu.repo_key, lu.commit_sha
+         FROM fact_github_commit_pr_lookup lu
+         JOIN fact_github_issue_fix_pull_request fx
+           ON fx.repo_key = lu.repo_key AND fx.pr_number = lu.owning_pr_number
+         JOIN fact_github_issue gi
+           ON gi.repo_key = fx.repo_key AND gi.issue_number = fx.issue_number
+         WHERE gi.bug_candidate_flag = 1 AND lu.owning_pr_number IS NOT NULL
+           AND lu.commit_sha IN ({placeholders})"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let sha_params: Vec<&str> = shas.iter().map(|(_, sha)| sha.as_str()).collect();
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(sha_params), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Per-task branch, commit subjects and bug-issue signal for `task_work_kind`.
 /// Commits are attributed to a task using the same window as
 /// `derived_task.commits` (insights::structure): from the task's start
