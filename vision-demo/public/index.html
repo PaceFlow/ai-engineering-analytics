@@ -85,6 +85,14 @@ section h2{font-size:38px;line-height:1.1;margin:10px 0 12px}
 .after{margin:0 20px 20px;padding:14px 16px;border-radius:12px;background:#151f1b;border:1px solid #1f3a2e;color:#cdebdc;font-size:14px}
 .after b{color:#fff}
 .open{margin-top:16px;display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:14px;color:var(--muted)}
+.pyhelp{display:block;margin-top:6px;padding:8px 10px;border-radius:10px;background:var(--accent-soft);color:var(--ink)}
+.pyhelp:empty{display:none}
+.help{margin-top:22px;border:1px solid var(--line);border-radius:16px;padding:18px 20px}
+.help h3{font-size:16px;margin:0 0 10px}
+.help dl{margin:0;display:grid;gap:4px}
+.help dt{font-weight:700;font-size:14px;margin-top:8px}
+.help dd{margin:0;color:var(--ink-2);font-size:14px}
+.help code,.pyhelp code{font-family:ui-monospace,"Cascadia Code",Consolas,monospace;font-size:13px;background:var(--soft);padding:1px 5px;border-radius:5px}
 /* agents */
 .agents{display:flex;flex-wrap:wrap;gap:10px;margin-top:28px}
 .agent{display:inline-flex;align-items:center;gap:10px;padding:10px 16px 10px 10px;border:1px solid var(--line);border-radius:14px;font-weight:700}
@@ -195,7 +203,7 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
         <div>
           <h3 style="font-size:18px;margin-bottom:12px">You’ll need</h3>
           <ul class="need">
-            <li><span class="ic" aria-hidden="true">🐍</span><span><b>Python 3.10 or newer</b><small>Check with <code class="pycheck">python --version</code>. Get it at <a href="https://www.python.org/downloads/" target="_blank" rel="noopener">python.org</a>.</small></span></li>
+            <li><span class="ic" aria-hidden="true">🐍</span><span><b>Python 3.10 or newer</b><small>Check with <code class="pycheck">python --version</code>. It should print a version, like Python 3.12.4. Get it at <a href="https://www.python.org/downloads/" target="_blank" rel="noopener">python.org</a>.</small><small class="pyhelp"></small></span></li>
             <li><span class="ic" aria-hidden="true">🌿</span><span><b>git</b><small>Check with <code>git --version</code>. Get it at <a href="https://git-scm.com/downloads" target="_blank" rel="noopener">git-scm.com</a>.</small></span></li>
             <li><span class="ic" aria-hidden="true">🤖</span><span><b>At least one coding agent you’ve used</b><small>Claude Code, Codex, Cursor or OpenCode, on this same computer.</small></span></li>
           </ul>
@@ -217,7 +225,22 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
             </ol>
             <p class="after"><b>Your browser opens VCA at 127.0.0.1:8787.</b> Keep the terminal open while you use it; press Ctrl+C to stop. Next time, open a terminal and run steps 2 and 3.</p>
           </div>
-          <div class="open">Already started it? <a class="btn ghost" href="http://127.0.0.1:8787" target="_blank" rel="noopener">Open VCA →</a></div>
+          <div class="open">Already started it? <a class="btn ghost" href="http://127.0.0.1:8787" target="_blank" rel="noopener">Open VCA →</a><span>Works only while the terminal says “VCA is running”.</span></div>
+          <div class="help" id="help">
+            <h3>If something goes wrong</h3>
+            <dl>
+              <dt>“Python was not found” or “command not found: python”</dt>
+              <dd>Python isn’t installed yet. Install it (see “You’ll need”), open a <b>new</b> terminal, then run steps 2 and 3 again.</dd>
+              <dt>The browser says “This site can’t be reached”</dt>
+              <dd>VCA isn’t running. Look at the terminal: it should say “VCA is running at http://127.0.0.1:8787”. If it shows an error instead, fix that first. Keep that terminal open while you use VCA.</dd>
+              <dt>“Port 8787 is used by another program”</dt>
+              <dd>Add <code>--port 8788</code> to the end of step 3, then open 127.0.0.1:8788.</dd>
+              <dt>“git is not recognized” or “command not found: git”</dt>
+              <dd>Install git from <a href="https://git-scm.com/downloads" target="_blank" rel="noopener">git-scm.com</a>, open a new terminal, and start again from step 1.</dd>
+              <dt>“destination path ‘ai-engineering-analytics’ already exists”</dt>
+              <dd>You downloaded it before. Go to step 2, run <code>git pull</code> to get the latest version, then step 3.</dd>
+            </dl>
+          </div>
         </div>
       </div>
     </div>
@@ -284,12 +307,20 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
 (() => {
   const RUN = {win: 'python vision-demo\\app\\server.py', mac: 'python3 vision-demo/app/server.py', linux: 'python3 vision-demo/app/server.py'};
   const PY = {win: 'python --version', mac: 'python3 --version', linux: 'python3 --version'};
+  const PYHELP = {
+    win: ['Installing it on Windows? On the installer’s first screen, tick ', 'Add python.exe to PATH', ', then open a new terminal. “Python was not found” means it isn’t installed yet.'],
+    mac: ['On macOS you can also run ', 'brew install python', ' if you use Homebrew.'],
+    linux: ['Most Linux systems have it. If not, on Ubuntu or Debian run ', 'sudo apt install python3', '.'],
+  };
   const tabs = [...document.querySelectorAll('[role=tab]')];
   const panel = document.getElementById('os-steps');
   function pick(os, focus) {
     tabs.forEach(t => { const on = t.dataset.os === os; t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1; if (on && focus) t.focus(); if (on) panel.setAttribute('aria-labelledby', t.id); });
     document.querySelector('[data-run]').textContent = RUN[os];
     document.querySelector('.pycheck').textContent = PY[os];
+    const [a, b, c] = PYHELP[os], help = document.querySelector('.pyhelp');
+    const strong = document.createElement(os === 'win' ? 'strong' : 'code'); strong.textContent = b;
+    help.replaceChildren(a, strong, c);
   }
   tabs.forEach((t, i) => {
     t.addEventListener('click', () => pick(t.dataset.os));
