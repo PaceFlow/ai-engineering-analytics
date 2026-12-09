@@ -116,8 +116,8 @@ button,input,select{font:inherit;color:inherit}
 .project{display:flex;flex-direction:column;gap:12px;padding:20px;border:1.5px solid var(--line);border-radius:16px;background:#fff;text-align:left;cursor:pointer;min-height:168px;transition:border-color .15s,box-shadow .15s,transform .15s}
 .project:hover{border-color:var(--accent);box-shadow:var(--shadow);transform:translateY(-2px)}
 .project[aria-disabled="true"]{cursor:default;background:var(--soft);transform:none;box-shadow:none;border-color:var(--line)}
-.project h3{font-size:19px;overflow-wrap:anywhere}
-.path{font:13px ui-monospace,Consolas,monospace;color:var(--muted);overflow-wrap:anywhere}
+.project h3{font-size:19px;overflow-wrap:break-word;min-width:0}
+.path{font:13px ui-monospace,Consolas,monospace;color:var(--muted);overflow-wrap:break-word;min-width:0}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:var(--soft);font-size:13px;white-space:nowrap}
 .chip i{width:8px;height:8px;border-radius:50%;display:inline-block}

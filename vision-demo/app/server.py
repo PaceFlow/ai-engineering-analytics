@@ -327,22 +327,65 @@ def git_out(repo: str, *args: str) -> str:
 
 
 def branches(repo: str) -> dict:
+    """Branches with the number of AI-setup changes on each one's first-parent history.
+
+    Two git calls in all: one lists which first-parent commits touch setup files, one gives
+    each commit's first parent; the per-branch counts are then walked here.
+    """
     current = git_out(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
-    refs = [line.split(" ", 1)[1] for line in git_out(
-        repo, "for-each-ref", "--sort=-committerdate", "--format=%(refname) %(refname:short)",
-        "refs/heads", "refs/remotes").splitlines() if " " in line and not line.split(" ", 1)[0].endswith("/HEAD")]
-    out = []
-    for r in refs[:40]:
-        n = git_out(repo, "rev-list", "--count", "--first-parent", r, "--", *SETUP_PATHSPECS).strip()
-        out.append({"ref": r, "changes": int(n or 0)})
+    rows = [line.split(" ", 2) for line in git_out(
+        repo, "for-each-ref", "--sort=-committerdate", "--format=%(objectname) %(refname) %(refname:short)",
+        "refs/heads", "refs/remotes").splitlines() if line.count(" ") >= 2]
+    rows = [(sha, short) for sha, full, short in rows if not full.endswith("/HEAD")][:40]
+    tips = sorted({sha for sha, _ in rows})
+    touched = set(git_out(repo, "rev-list", "--first-parent", *tips, "--", *SETUP_PATHSPECS).split()) if tips else set()
+    parent = {}
+    for line in (git_out(repo, "rev-list", "--first-parent", "--parents", *tips).splitlines() if tips else []):
+        ids = line.split()
+        parent[ids[0]] = ids[1] if len(ids) > 1 else None
+    memo: dict = {}
+
+    def count(sha):
+        chain = []
+        while sha and sha not in memo:
+            chain.append(sha)
+            sha = parent.get(sha)
+        n = memo.get(sha, 0) if sha else 0
+        for c in reversed(chain):
+            n += c in touched
+            memo[c] = n
+        return n
+
+    out = [{"ref": short, "changes": count(sha)} for sha, short in rows]
     best = max(out, key=lambda b: b["changes"], default=None)
     return {"current": current, "branches": out,
             "suggested": best["ref"] if best and best["changes"] else current}
 
 
+# Git analysis depends only on the repo and the commit the branch points at, so it is kept
+# until the branch moves. The AI part is cheap and always rebuilt from the latest scan.
+_git_cache: dict = {}
+_GIT_CACHE_MAX = 24
+
+
+def git_analysis(repo: str, ref: str) -> tuple[dict, int]:
+    sha = git_out(repo, "rev-parse", "--verify", "--quiet", ref + "^{commit}").strip()
+    key = (os.path.normcase(repo), sha or ref)
+    hit = _git_cache.pop(key, None)
+    if hit is None:
+        data = extract.build(Path(repo), ref)
+        authors = [l for l in git_out(repo, "shortlog", "-sn", "--no-merges", ref).splitlines() if l.strip()]
+        hit = (data, len(authors))
+        while len(_git_cache) >= _GIT_CACHE_MAX:
+            _git_cache.pop(next(iter(_git_cache)))
+    _git_cache[key] = hit  # most recently used last
+    return hit
+
+
 def analyze(project: dict, ref: str) -> dict:
     repo = project["path"]
-    data = extract.build(Path(repo), ref)
+    built, n_authors = git_analysis(repo, ref)
+    data = dict(built)  # top-level copy: ai and project are added per request
     weeks = [w["week"] for w in data["weeks"]]
     ai = {a: [0] * len(weeks) for a in READERS}
     sessions_in = [s for s in STATE["sessions"] if s.get("root") == repo]
@@ -356,7 +399,6 @@ def analyze(project: dict, ref: str) -> dict:
             wk = extract.iso_week(datetime.fromisoformat(d))
             if wk in idx:
                 ai[s["agent"]][idx[wk]] += v
-    authors = [l for l in git_out(repo, "shortlog", "-sn", "--no-merges", ref).splitlines() if l.strip()]
     data["ai"] = {
         "weekly": ai,
         "first_day": first_ai,
@@ -365,7 +407,7 @@ def analyze(project: dict, ref: str) -> dict:
         "scanned_agents": STATE.get("agents", []),
     }
     data["project"] = {"id": project["id"], "name": project["name"], "path": repo,
-                       "authors": len(authors), "ref": ref}
+                       "authors": n_authors, "ref": ref}
     return data
 
 
@@ -403,6 +445,15 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return {}
 
+    def _refuse(self, code: int, body: dict):
+        """Answer a refused request. The body is read first: closing a socket with unread
+        data makes Windows abort the connection, so the client would see an error instead."""
+        n = int(self.headers.get("Content-Length") or 0)
+        if 0 < n <= 1 << 20:
+            self.rfile.read(n)
+        self.close_connection = True
+        return self._send(code, body)
+
     def _project(self, project_id: str):
         with LOCK:
             return STATE["projects"].get(project_id)
@@ -426,7 +477,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._ok_host() or "application/json" not in (self.headers.get("Content-Type") or ""):
-            return self._send(403, {"error": "local use only"})
+            return self._refuse(403, {"error": "local use only"})
+        if int(self.headers.get("Content-Length") or 0) > 65536:
+            return self._refuse(413, {"error": "request too large"})
         url = urlparse(self.path)
         body = self._json_body()
         if url.path == "/api/scan":

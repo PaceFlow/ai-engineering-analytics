@@ -94,6 +94,8 @@ Merge commits are never classified on their own; the task takes the class of its
 
 Medians, not means. Cycle times are skewed, and one stuck PR must not move the headline.
 
+The task merged in a setup change's own commit delivered that change, so it counts on neither side of it. When time per task gets longer but at least 25% more tasks finish per week (or shorter with at least 20% fewer), the verdict is shown as mixed news, not as good or bad.
+
 ---
 
 ## 5. Report rules

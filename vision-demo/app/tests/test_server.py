@@ -219,6 +219,70 @@ class AnalysisTests(Fixture):
         self.assertEqual(data["project"]["authors"], 1)
 
 
+
+class DeliveryTests(unittest.TestCase):
+    """A repo where the AI-setup change arrives through its own pull request, with a nested merge."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        r = cls.repo = cls.tmp / "repo"
+        r.mkdir()
+        git(r, "init", "-q", "-b", "main")
+        commit(r, "a.txt", "1", "init", "2026-01-01T10:00:00Z")
+        git(r, "checkout", "-q", "-b", "feat/a")
+        commit(r, "a.txt", "2", "feat: a", "2026-01-02T10:00:00Z")
+        git(r, "checkout", "-q", "-b", "fix/inner")
+        commit(r, "b.txt", "1", "fix: inner", "2026-01-03T10:00:00Z")
+        git(r, "checkout", "-q", "feat/a")
+        git(r, "merge", "-q", "--no-ff", "fix/inner", "-m", "Merge branch 'fix/inner' into feat/a", date="2026-01-04T10:00:00Z")
+        git(r, "checkout", "-q", "main")
+        commit(r, "c.txt", "1", "chore: on main", "2026-01-05T10:00:00Z")
+        git(r, "merge", "-q", "--no-ff", "feat/a", "-m", "Merge pull request #1 from org/feat/a", date="2026-01-06T10:00:00Z")
+        git(r, "checkout", "-q", "-b", "docs/agents")
+        commit(r, "AGENTS.md", "Be brief.", "docs: add AGENTS.md", "2026-01-07T10:00:00Z")
+        git(r, "checkout", "-q", "main")
+        git(r, "merge", "-q", "--no-ff", "docs/agents", "-m", "Merge pull request #2 from org/docs/agents", date="2026-01-08T10:00:00Z")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_merge_commits_match_git_log_ranges(self):
+        import extract
+        mainline = list(reversed(extract.read_first_parent(self.repo, "main")))
+        reach = extract.Reach(extract.read_all(self.repo, "main"))
+        for c in mainline:
+            got = [x.sha for x in reach.step(c)]
+            if len(c.parents) > 1:
+                want = [x.sha for x in extract.read_range(self.repo, f"{c.parents[0]}..{c.parents[1]}")]
+                self.assertEqual(sorted(got), sorted(want), c.subject)
+            else:
+                self.assertEqual(got, [])
+
+    def test_pr_that_delivers_the_change_counts_on_neither_side(self):
+        import extract
+        data = extract.build(self.repo, "main")
+        (event,) = data["events"]
+        self.assertEqual(event["delivered_by"], "PR #2")
+        self.assertEqual(event["window"]["before"]["tasks"], 1)  # PR #1 only
+        self.assertEqual(event["window"]["after"]["tasks"], 0)
+
+    def test_analysis_is_cached_until_the_branch_moves(self):
+        project = {"id": "x", "name": "repo", "path": str(self.repo)}
+        server._git_cache.clear()
+        with mock.patch.object(server.extract, "build", wraps=server.extract.build) as build:
+            server.analyze(project, "main")
+            server.analyze(project, "main")
+            self.assertEqual(build.call_count, 1)
+            commit(self.repo, "d.txt", "1", "chore: later", "2026-01-09T10:00:00Z")
+            try:
+                server.analyze(project, "main")
+                self.assertEqual(build.call_count, 2)
+            finally:
+                git(self.repo, "reset", "-q", "--hard", "HEAD~1")
+
+
 class HttpTests(Fixture):
     def setUp(self):
         super().setUp()
@@ -249,6 +313,9 @@ class HttpTests(Fixture):
 
     def test_rejects_non_json_posts(self):
         self.assertEqual(self.call("POST", "/api/scan", {}, ctype="text/plain")[0], 403)
+
+    def test_rejects_oversized_posts(self):
+        self.assertEqual(self.call("POST", "/api/scan", {"pad": "x" * 70000})[0], 413)
 
     def test_path_traversal_serves_the_page_not_the_server(self):
         status, body = self.call("GET", "/../server.py")

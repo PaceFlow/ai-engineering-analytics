@@ -4,6 +4,8 @@
 // ------------------------------------------------------------------ helpers
 const $ = (s, el = document) => el.querySelector(s);
 // Replace an element's children, skipping null/false the way h() does (raw replaceChildren would print "null").
+// Long names (branches, paths, PR titles) may break after _ / - . instead of mid-word.
+function soft(text) { return String(text).split(/(?<=[_\/\\.-])/).flatMap((part, i) => i ? [h('wbr'), part] : [part]); }
 function put(el, ...kids) { el.replaceChildren(...kids.flat(Infinity).filter(k => k != null && k !== false)); }
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
@@ -274,7 +276,7 @@ async function viewProjects() {
     return h('div', {role: 'listitem', class: 'pitem'}, h(ok ? 'button' : 'div', {class: 'project', type: ok ? 'button' : null, 'aria-disabled': ok ? null : 'true',
       onclick: ok ? () => go('#/p/' + p.id) : null},
       h('span', {class: 'badge ' + (ok ? 'ok' : 'no')}, ok ? 'Ready to track' : !p.exists ? 'Folder no longer exists' : 'No git history'),
-      h('h3', {}, p.name), h('span', {class: 'path'}, p.path),
+      h('h3', {}, soft(p.name)), h('span', {class: 'path'}, soft(p.path)),
       h('div', {class: 'chips'}, agents.length ? agents.map(([a, v]) => h('span', {class: 'chip'}, h('i', {style: {background: AGENT[a].c}}),
         AGENT[a].name + ' · ' + (a === 'cursor' ? plural(v.requests, 'request') : plural(v.sessions, 'session')))) : h('span', {class: 'chip'}, 'Added by you')),
       h('div', {class: 'foot'}, h('span', {}, total ? 'Last AI activity ' + ago(p.last) : 'No AI sessions yet'),
@@ -500,18 +502,24 @@ function detailSection(D, E) {
     ['Commits landed per week', wB == null ? '—' : wB.toFixed(1), wA == null ? 'no data yet' : wA.toFixed(1), delta(wB, wA, v => v.toFixed(1))],
     ['AI output tokens per week' + (S.prov !== 'all' && S.metric === 'ai' ? ' (' + AGENT[S.prov].name + ')' : ''), kTok(aiB), kTok(aiA), delta(aiB, aiA, kTok)],
   ];
-  const [vLabel, vCls] = VERDICT[e.verdict] || [e.verdict, 'v-flat'];
+  // Time per task alone can mislead: slower tasks while far more get finished is mixed news.
+  const pB = w.before.per_week, pA = w.after.per_week;
+  const longer = e.verdict === 'Followed by longer cycle time', shorter = e.verdict === 'Followed by shorter cycle time';
+  const mixed = pB != null && pA != null && ((longer && pA >= pB * 1.25) || (shorter && pA <= pB * 0.8));
+  const [vLabel, vCls] = mixed ? [longer ? 'Slower, but more done' : 'Faster, but less done', 'v-flat'] : VERDICT[e.verdict] || [e.verdict, 'v-flat'];
   const n = sha => E.findIndex(x => x.sha === sha) + 1;
   const why = e.verdict === 'Confounded' ? 'Change' + (e.confounded_with.length > 1 ? 's #' : ' #') + e.confounded_with.map(n).join(', #') + ' landed within ' + D.rules.confound_days + ' days of this one, so their effects can’t be told apart. The numbers below mix them together.'
-    : e.verdict === 'Insufficient evidence' ? 'Only ' + plural(w.before.with_cycle, 'finished task') + ' before and ' + w.after.with_cycle + ' after. A fair judgement needs at least ' + D.rules.min_n + ' on each side.'
+    : e.verdict === 'Insufficient evidence' ? 'Only ' + plural(w.before.with_cycle, 'task') + ' before and ' + w.after.with_cycle + ' after with a known start and finish. A fair judgement needs at least ' + D.rules.min_n + ' on each side.' +
+      (w.before.tasks > w.before.with_cycle || w.after.tasks > w.after.with_cycle ? ' Tasks merged as a single squashed commit have no known start, so they count in the table but not here.' : '')
     : e.verdict === 'No clear change' ? 'Time per task moved, but within normal ups and downs: the 80% range (' + w.interval80.join(' to ') + ' days) includes no change.'
-    : 'Tasks took ' + (e.verdict.includes('shorter') ? 'less' : 'more') + ' time after this change, beyond normal ups and downs (80% range ' + w.interval80.join(' to ') + ' days).';
-  const around = D.tasks.filter(tk => tk.end > lo && tk.end <= hiA);
+    : 'Tasks took ' + (shorter ? 'less' : 'more') + ' time after this change, beyond normal ups and downs (80% range ' + w.interval80.join(' to ') + ' days).' +
+      (mixed ? ' But ' + (longer ? 'more' : 'fewer') + ' tasks were finished: ' + pB + ' a week before, ' + pA + ' after. Look at both before deciding whether it helped.' : '');
+  const around = D.tasks.filter(tk => tk.end > lo && tk.end <= hiA && tk.id !== e.delivered_by);
   const tlist = around.length ? around.map(tk => {
     const before = tk.end <= e.date, c = CLS[tk.class], open = S.open === tk.id;
     const btn = h('button', {class: 'trow', type: 'button', 'aria-expanded': String(open), onclick: () => { S.open = open ? null : tk.id; drawDashboard(); requestAnimationFrame(() => { const b = [...document.querySelectorAll('.trow')].find(x => x.dataset.id === tk.id); b && b.focus({preventScroll: true}); }); }, 'data-id': tk.id},
       h('span', {class: 'tiny', style: {fontWeight: 700, color: before ? 'var(--muted)' : 'var(--accent)'}}, before ? 'Before' : 'After'),
-      h('span', {style: {minWidth: 0, overflowWrap: 'anywhere'}}, h('b', {style: {fontWeight: 600}}, tk.id), ' ', h('span', {class: 'muted'}, tk.title)),
+      h('span', {style: {minWidth: 0, overflowWrap: 'break-word'}}, h('b', {style: {fontWeight: 600}}, tk.id), ' ', h('span', {class: 'muted'}, soft(tk.title))),
       h('span', {class: 'tiny', style: {display: 'inline-flex', alignItems: 'center', gap: '6px'}}, h('i', {style: {width: '10px', height: '10px', borderRadius: '50%', background: c[1], display: 'inline-block'}}), c[0]),
       h('span', {class: 'num', style: {textAlign: 'right'}}, dur(tk.cycle_days)));
     return [btn, open ? h('div', {class: 'tdetail'}, (tk.start ? 'Started ' + fmtD(tk.start) + ', merged ' + fmtD(tk.end) : 'Merged ' + fmtD(tk.end) + ', start not recorded') + '. ' + plural(tk.commits, 'commit') + '. ' + (tk.rule === 'no rule matched' ? 'Its type couldn’t be worked out from the commit messages' : 'Type decided by ' + tk.rule) + '. Evidence: ' + tk.evidence + '.') : null];
@@ -521,8 +529,9 @@ function detailSection(D, E) {
     h('section', {class: 'card pad', id: 'detail', 'aria-live': 'polite'},
       h('div', {class: 'row', style: {gap: '10px 14px'}}, h('span', {class: 'cnum'}, String(i + 1)), h('span', {class: 'muted'}, fmtD(e.date)),
         h('span', {class: 'muted num'}, '+' + e.added + ' −' + e.removed + ' lines'), h('span', {class: 'muted tiny'}, e.sha)),
-      h('h2', {style: {fontSize: '26px', lineHeight: 1.15, margin: '10px 0 0'}}, e.subject),
+      h('h2', {style: {fontSize: '26px', lineHeight: 1.15, margin: '10px 0 0', overflowWrap: 'break-word'}}, soft(e.subject)),
       h('div', {class: 'files'}, e.files.map(f => h('code', {}, f))),
+      e.delivered_by ? h('p', {class: 'small muted', style: {margin: '8px 0 0'}}, 'Arrived in ' + e.delivered_by + ', which isn’t counted on either side.') : null,
       h('div', {class: 'verdict'}, h('span', {class: 'vchip ' + vCls}, vLabel), h('p', {style: {margin: 0, color: 'var(--ink-2)'}}, why)),
       h('div', {class: 'table-scroll'}, h('table', {},
         h('thead', {}, h('tr', {}, h('th', {}, 'Measure'), h('th', {}, '6 weeks before'), h('th', {}, 'After'), h('th', {}, 'Change'))),
@@ -537,7 +546,7 @@ function detailSection(D, E) {
         return h('button', {class: 'citem', type: 'button', 'aria-pressed': String(j === S.sel), onclick: () => { S.sel = j; S.open = null; drawDashboard(); document.getElementById('detail').scrollIntoView({behavior: 'smooth', block: 'start'}); }},
           h('span', {class: 'n'}, String(j + 1)),
           h('span', {style: {display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0}}, h('span', {class: 'tiny muted'}, fmtD(ev.date)),
-            h('span', {style: {fontWeight: 550, overflowWrap: 'anywhere'}}, ev.subject), h('span', {class: 'vchip tiny ' + c, style: {alignSelf: 'flex-start', padding: '1px 8px'}}, l))); }))));
+            h('span', {style: {fontWeight: 550, minWidth: 0, overflowWrap: 'break-word'}}, soft(ev.subject)), h('span', {class: 'vchip tiny ' + c, style: {alignSelf: 'flex-start', padding: '1px 8px'}}, l))); }))));
 }
 
 function emptySection(D) {

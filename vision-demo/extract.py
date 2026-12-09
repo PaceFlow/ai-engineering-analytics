@@ -186,6 +186,50 @@ def read_first_parent(repo: Path, ref: str) -> list[Commit]:
     return commits
 
 
+def read_all(repo: Path, ref: str) -> dict[str, Commit]:
+    """Every commit reachable from ref, in one git call (no file stats)."""
+    raw = git(repo, "log", ref, "--format=%H%x1f%P%x1f%aI%x1f%cI%x1f%s")
+    out = {}
+    for line in raw.splitlines():
+        sha, parents, a, c, subject = line.split("", 4)
+        out[sha] = Commit(sha, parents.split(), parse_date(a), parse_date(c), subject)
+    return out
+
+
+class Reach:
+    """Walks the mainline in order, keeping the set of commits reachable from the current one.
+
+    For a merge, the commits newly reachable through its second parent are exactly
+    `git log --no-merges <first parent>..<second parent>`, without one git call per merge.
+    """
+
+    def __init__(self, commits: dict[str, Commit]):
+        self.commits, self.seen = commits, set()
+
+    def _walk(self, start: str) -> list[Commit]:
+        found, stack = [], [start]
+        while stack:
+            sha = stack.pop()
+            if sha in self.seen or sha not in self.commits:
+                continue
+            self.seen.add(sha)
+            c = self.commits[sha]
+            if len(c.parents) <= 1:
+                found.append(c)
+            stack.extend(c.parents)
+        return sorted(found, key=lambda c: (c.committed, c.sha), reverse=True)
+
+    def step(self, c: Commit) -> list[Commit]:
+        """Advance to mainline commit c; return the non-merge commits its second parent brings in."""
+        for p in c.parents[:1]:
+            self._walk(p)  # normally already seen; covers a history that starts mid-chain
+        inner = self._walk(c.parents[1]) if len(c.parents) > 1 else []
+        for p in c.parents[2:]:
+            self._walk(p)
+        self.seen.add(c.sha)
+        return inner
+
+
 def read_range(repo: Path, rng: str) -> list[Commit]:
     raw = git(repo, "log", rng, "--no-merges", "--format=%H%x1f%aI%x1f%cI%x1f%s")
     out = []
@@ -312,12 +356,13 @@ def day(d: datetime) -> str:
 def build(repo: Path, ref: str, usage_files: list[Path] = ()) -> dict:
     head = git(repo, "rev-parse", ref).strip()
     mainline = list(reversed(read_first_parent(repo, ref)))
+    reach = Reach(read_all(repo, ref))
 
     tasks, work = [], []  # work = every non-merge commit that landed on the mainline
     for c in mainline:
+        inner = reach.step(c)
         if len(c.parents) > 1:
             merge = parse_merge(c.subject)
-            inner = read_range(repo, f"{c.parents[0]}..{c.parents[1]}")
             branch = merge["branch"] if merge else None
             task_id = (f"PR #{merge['pr']}" if merge and merge["pr"] else
                        f"branch {branch}" if branch else f"merge {c.sha[:7]}")
@@ -385,8 +430,13 @@ def build(repo: Path, ref: str, usage_files: list[Path] = ()) -> dict:
     for e in events:
         t0 = datetime.fromisoformat(e["date"])
         lo, hi = t0 - timedelta(days=WINDOW_DAYS), t0 + timedelta(days=WINDOW_DAYS)
-        before = [t for t in tasks if lo < datetime.fromisoformat(t["end"]) <= t0]
-        after = [t for t in tasks if t0 < datetime.fromisoformat(t["end"]) <= hi]
+        # The task that delivered the change (merged in the change's own commit) is neither
+        # before nor after it: it is how the change arrived.
+        own = next((t["id"] for t in tasks if t["merge_sha"] == e["sha"]), None)
+        e["delivered_by"] = own
+        around = [t for t in tasks if t["id"] != own]
+        before = [t for t in around if lo < datetime.fromisoformat(t["end"]) <= t0]
+        after = [t for t in around if t0 < datetime.fromisoformat(t["end"]) <= hi]
         cb = [t["cycle_days"] for t in before if t["cycle_days"] is not None]
         ca = [t["cycle_days"] for t in after if t["cycle_days"] is not None]
         interval = bootstrap_diff(cb, ca, e["sha"]) if cb and ca else None
