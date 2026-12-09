@@ -156,6 +156,8 @@ pub fn init(conn: &Connection) -> Result<()> {
         ("classifier_request", "input_manifest_json"),
         ("classification_result", "evidence_json"),
         ("derived_work_index", "purpose_json"),
+        ("derived_work_index", "work_kind"),
+        ("derived_work_index", "work_kind_source"),
         ("published_work_usage", "activity_purpose"),
         ("published_work_activity", "activity_purpose"),
     ] {

@@ -166,6 +166,21 @@ impl WorkItem {
             && self.usage.iter().all(|u| u.native && u.available))
         .then(|| self.usage.iter().map(|u| u.tokens.total).sum())
     }
+    /// Total tokens across every usage event, counting whatever each one
+    /// reports (native or estimated) rather than requiring every event to
+    /// be native like `native_tokens()` does.
+    pub fn total_tokens(&self) -> i64 {
+        self.usage.iter().map(|u| u.tokens.total).sum()
+    }
+    /// API list-price-equivalent cost, summed across usage events that
+    /// report one. `None` only when none of them do.
+    pub fn api_equivalent_cost_total(&self) -> Option<f64> {
+        let mut total: Option<f64> = None;
+        for cost in self.usage.iter().filter_map(|u| u.api_equivalent_cost) {
+            total = Some(total.unwrap_or(0.0) + cost);
+        }
+        total
+    }
 }
 
 pub fn union_minutes(mut intervals: Vec<(i64, i64)>) -> f64 {

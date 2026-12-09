@@ -214,17 +214,20 @@ fn lower_bug_share_exposes_unchanged_absolute_bug_work() -> Result<()> {
     o.baseline_to = Some("2026-10-01".into());
     let r = trends::report_at(&c, &o, at())?;
     let comparison = r.comparison.unwrap();
+    // goal_mix is keyed by work_kind, not intent: these fixture titles
+    // ("bug-before" etc.) contain "bug", so the heuristic's own work_kind
+    // computation independently lands on "defect" for them.
     let before = comparison
         .before
         .goal_mix
         .iter()
-        .find(|m| m.label == "bug_fix")
+        .find(|m| m.label == "defect")
         .unwrap();
     let after = comparison
         .after
         .goal_mix
         .iter()
-        .find(|m| m.label == "bug_fix")
+        .find(|m| m.label == "defect")
         .unwrap();
     assert_eq!(before.native_tokens, after.native_tokens);
     assert_eq!(before.token_share, Some(0.5));
@@ -298,6 +301,52 @@ fn missing_and_estimated_usage_do_not_become_native_zero() -> Result<()> {
     o.scope.include_estimated = true;
     let r = trends::report_at(&c, &o, at())?;
     assert_eq!(r.periods[0].tokens_per_completed.median, Some(250.0));
+    Ok(())
+}
+#[test]
+fn total_tokens_and_cost_sum_across_mixed_native_usage() -> Result<()> {
+    let c = db()?;
+    session(
+        &c,
+        "native_part",
+        "2026-10-01T10:00:00Z",
+        "2026-10-01T10:10:00Z",
+        100,
+    )?;
+    session(
+        &c,
+        "estimated_part",
+        "2026-10-01T10:20:00Z",
+        "2026-10-01T10:30:00Z",
+        250,
+    )?;
+    c.execute(
+        "UPDATE fact_session_usage SET token_source=?1 WHERE session_id='estimated_part'",
+        [TokenSource::EstimatedText.as_str()],
+    )?;
+    refresh(&c)?;
+    let a = work::resolve_member(&c, "codex:native_part#0")?;
+    let b = work::resolve_member(&c, "codex:estimated_part#0")?;
+    work::insert_relation(
+        &c,
+        &a,
+        &b,
+        "continuation",
+        "accepted",
+        "manual",
+        "same goal",
+        Some(1.0),
+    )?;
+    refresh(&c)?;
+    let rows = work::items(&c)?;
+    assert_eq!(rows.len(), 1);
+    // native_tokens() is strict (every usage event must be native); this
+    // goal has one estimated event, so it reports unknown rather than a
+    // partial number.
+    assert_eq!(rows[0].native_tokens(), None);
+    // total_tokens() sums regardless of native/estimated status.
+    assert_eq!(rows[0].total_tokens(), 350);
+    assert!(rows[0].api_equivalent_cost_total().is_some());
     Ok(())
 }
 #[test]

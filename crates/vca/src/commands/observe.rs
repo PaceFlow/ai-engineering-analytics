@@ -449,10 +449,12 @@ pub fn run_work(args: WorkArgs) -> Result<()> {
             } else {
                 for w in rows {
                     println!(
-                        "{} {} · {} · {} chats · {} min · {}{}",
+                        "{} {} · {} ({}) · {} · {} chats · {} min · {}{}",
                         w.id,
                         w.state,
                         w.intent,
+                        w.work_kind,
+                        crate::explore::format::usd(w.api_equivalent_cost_total()),
                         w.conversations,
                         num(w.cycle_minutes()),
                         code_status(&w.code),
