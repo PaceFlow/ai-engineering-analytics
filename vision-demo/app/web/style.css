@@ -71,6 +71,9 @@ button,input,select{font:inherit;color:inherit}
 .promise li{display:flex;gap:12px;align-items:flex-start;color:var(--ink-2)}
 .promise .ic{flex:none;display:inline-grid;place-items:center;width:28px;height:28px;border-radius:8px;background:var(--soft);font-size:14px}
 .agents{display:grid;gap:10px}
+.pick-note{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;margin:10px 0 16px;padding:12px 14px;border-radius:12px;background:var(--accent-soft);border:1px solid var(--accent-ring);font-size:14px;line-height:1.5;color:var(--ink)}
+.pick-note p{margin:0}
+.pick-note .btn{flex:none;white-space:nowrap}
 .agent{display:flex;align-items:center;gap:14px;width:100%;min-height:74px;padding:14px 16px;border-radius:14px;border:1.5px solid var(--line);background:#fff;cursor:pointer;text-align:left;transition:border-color .15s ease,background .15s ease,box-shadow .15s ease}
 .agent:hover{border-color:#c7ccd4}
 .agent[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-soft);box-shadow:0 0 0 3px var(--accent-ring)}

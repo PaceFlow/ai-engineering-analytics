@@ -288,5 +288,44 @@ class HttpTests(Fixture):
         self.assertEqual((status, res["projects"]), (200, []))
 
 
+
+class LaunchTests(unittest.TestCase):
+    """Starting VCA twice, or on a port another program holds, gives a clear answer."""
+
+    SCRIPT = str(Path(server.__file__).resolve())
+
+    def free_port(self) -> int:
+        import socket
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def launch(self, port: int) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, self.SCRIPT, "--port", str(port), "--no-open"],
+                              capture_output=True, text=True, timeout=30)
+
+    def test_second_launch_reports_already_running(self):
+        port = self.free_port()
+        first = subprocess.Popen([sys.executable, self.SCRIPT, "--port", str(port), "--no-open"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertIn("VCA is running", first.stdout.readline())
+            second = self.launch(port)
+            self.assertEqual(second.returncode, 0)
+            self.assertIn("already running", second.stdout)
+        finally:
+            first.kill()
+            first.communicate()
+
+    def test_port_held_by_another_program_fails_clearly(self):
+        import socket
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            res = self.launch(other.getsockname()[1])
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("used by another program", res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

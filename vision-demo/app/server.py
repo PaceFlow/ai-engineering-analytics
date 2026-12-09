@@ -12,6 +12,7 @@ import glob
 import hashlib
 import json
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -308,7 +309,8 @@ def detect() -> list:
     out = []
     for a in AGENTS:
         p = paths.get(a["id"])
-        out.append({**a, "found": bool(p and p.exists())})
+        found = bool(p and p.exists())
+        out.append({**a, "found": found, "where": str(p) if found else None})
     return out
 
 
@@ -465,12 +467,53 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "not found"})
 
 
+class VCAServer(ThreadingHTTPServer):
+    """Refuses to share its port. Python's default lets a second server bind the same port on
+    Windows, which would leave two copies of VCA answering at random."""
+    allow_reuse_address = os.name != "nt"
+    daemon_threads = True
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def already_running(port: int) -> bool:
+    """True when VCA itself (not some other program) is answering on this port."""
+    import http.client
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+        c.request("GET", "/api/agents", headers={"Host": f"127.0.0.1:{port}"})
+        r = c.getresponse()
+        return r.status == 200 and "agents" in json.loads(r.read() or b"{}")
+    except (OSError, ValueError):
+        return False
+
+
 def main() -> int:
+    import webbrowser
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, default=8787)
+    ap.add_argument("--no-open", action="store_true", help="don't open the browser")
     args = ap.parse_args()
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"VCA is running at http://127.0.0.1:{args.port}  (Ctrl+C to stop)", flush=True)
+    url = f"http://127.0.0.1:{args.port}"
+    if sys.version_info < (3, 10):
+        print(f"VCA needs Python 3.10 or newer (this is {sys.version.split()[0]}).", file=sys.stderr)
+        return 1
+    try:
+        srv = VCAServer(("127.0.0.1", args.port), Handler)
+    except OSError:
+        if already_running(args.port):
+            print(f"VCA is already running at {url}", flush=True)
+            if not args.no_open:
+                webbrowser.open(url)
+            return 0
+        print(f"Port {args.port} is used by another program. Try: --port 8788", file=sys.stderr)
+        return 1
+    print(f"VCA is running at {url}  (Ctrl+C to stop)", flush=True)
+    if not args.no_open:
+        threading.Timer(0.6, webbrowser.open, args=(url,)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

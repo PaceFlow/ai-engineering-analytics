@@ -8,7 +8,17 @@ A small website that runs on your own computer. It connects to the coding agents
 python vision-demo/app/server.py
 ```
 
-Then open http://127.0.0.1:8787. Python 3.10+ and git are the only requirements (standard library only).
+Your browser opens http://127.0.0.1:8787 by itself (`--no-open` to skip that, `--port` to pick another port). Starting it a second time just opens the running copy. Python 3.10+ and git are the only requirements (standard library only).
+
+## Public page
+
+`vision-demo/public/index.html` is the page a new user finds first: what VCA does, why it runs on your own computer, and the install steps for Windows, macOS and Linux. It's one static file with no dependencies, so it can be hosted anywhere (GitHub Pages, for example). To preview it locally:
+
+```
+python -m http.server 8795 --directory vision-demo/public
+```
+
+Its install steps clone this repository and run `vision-demo/app/server.py`, so they only work once `vision-demo/` is on the default branch.
 
 ## What a new user sees
 

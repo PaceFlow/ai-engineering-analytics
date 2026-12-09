@@ -113,6 +113,7 @@ async function viewWelcome() {
   if (!S.picked) {
     const saved = store.get('agents', null);
     S.picked = new Set(saved || S.agents.filter(a => a.found && !a.soon).map(a => a.id));
+    S.pickedFrom = saved ? 'saved' : 'found';
   }
   const cta = h('button', {class: 'btn primary', type: 'button', onclick: () => { store.set('agents', [...S.picked]); S.scan = null; go('#/scan'); }}, 'Find my projects →');
   const hint = h('span', {class: 'small muted', 'aria-live': 'polite'});
@@ -127,7 +128,7 @@ async function viewWelcome() {
       h('span', {class: 'mark', style: {background: meta.c}, 'aria-hidden': 'true'}, meta.i),
       h('span', {class: 'txt'}, h('b', {}, meta.name),
         a.soon ? h('span', {class: 'status'}, 'Coming soon')
-          : h('span', {class: 'status' + (a.found ? ' found' : '')}, h('i', {class: 'led'}), a.found ? 'Found on this computer' : 'Not found on this computer')),
+          : h('span', {class: 'status' + (a.found ? ' found' : ''), title: a.where || null}, h('i', {class: 'led'}), a.found ? 'History found on this computer' : 'No history on this computer')),
       a.soon ? null : h('span', {class: 'check', 'aria-hidden': 'true'}, '✓'));
     return btn;
   };
@@ -145,6 +146,20 @@ async function viewWelcome() {
           reqOut.textContent = 'Opened a request for ' + name + ' on GitHub in a new tab.';
         }}, 'Request it'))), reqOut);
 
+  function pickNote() {
+    const found = S.agents.filter(a => a.found && !a.soon);
+    const clear = h('button', {class: 'btn link tiny', type: 'button', onclick: () => {
+      S.picked.clear(); document.querySelectorAll('.agent[aria-pressed]').forEach(b => b.setAttribute('aria-pressed', 'false')); sync(); }}, 'Untick all');
+    if (S.pickedFrom === 'saved') return h('div', {class: 'pick-note'},
+      h('p', {}, h('b', {}, 'These are the agents you picked last time. '), 'Change them any time.'), clear);
+    if (!found.length) return h('div', {class: 'pick-note'},
+      h('p', {}, h('b', {}, 'We didn’t find any agent history on this computer. '), 'Tick the agents you code with, and VCA will look for their history.'));
+    return h('div', {class: 'pick-note'},
+      h('p', {}, h('b', {}, 'Why are some already ticked? '),
+        'We ticked ' + (found.length === 1 ? 'the agent' : 'the ' + found.length + ' agents') + ' whose history we found on this computer. ',
+        'So far we’ve only checked that the folders exist. Nothing is read until you click “Find my projects”. Untick any you don’t want VCA to read.'), clear);
+  }
+
   sync();
   mount(h('div', {class: 'wrap fade-in'}, stepper(1),
     h('div', {class: 'hero'},
@@ -159,7 +174,7 @@ async function viewWelcome() {
           h('li', {}, h('span', {class: 'ic'}, '🔒'), h('span', {}, h('b', {}, 'Private by design. '), 'Runs on this computer only. Prompts and code are never read into the page, never uploaded.')))),
       h('section', {class: 'card pad', 'aria-labelledby': 'pick-title', style: {boxShadow: 'var(--shadow)'}},
         h('h2', {id: 'pick-title', style: {fontSize: '24px'}}, 'Which AI agents do you use?'),
-        h('p', {class: 'muted', style: {margin: '6px 0 16px'}}, 'We checked this computer and pre-selected what we found. Pick every agent you code with.'),
+        pickNote(),
         h('div', {class: 'agents'}, S.agents.map(card)),
         request,
         h('div', {class: 'sticky-cta'}, hint, cta)))));
