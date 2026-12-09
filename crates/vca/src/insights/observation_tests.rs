@@ -967,3 +967,120 @@ fn config_changes_are_dated_by_the_real_commit_time() -> Result<()> {
     );
     Ok(())
 }
+
+fn change(conn: &Connection, session: &str, ts: &str, side: &str, hashes: &[&str]) -> Result<()> {
+    conn.execute(
+        "INSERT INTO fact_session_code_change(provider, session_id, change_ts, repo_root, rel_path, source_kind)
+         VALUES ('codex', ?1, ?2, '/project', 'src/a.rs', 'tool_write')",
+        params![session, ts],
+    )?;
+    let id = conn.last_insert_rowid();
+    for hash in hashes {
+        conn.execute(
+            "INSERT INTO fact_session_code_change_line_hashes(code_change_id, side, line_hash, count)
+             VALUES (?1, ?2, ?3, 1)",
+            params![id, side, hash],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn goal_reworking_earlier_ai_lines_is_labeled_rework_over_its_own_work_kind() -> Result<()> {
+    let c = db()?;
+    // No shared git_branch: `session()` sets the same branch on every call,
+    // which would make these two sessions one same_branch_followup root and
+    // mask the touches_earlier_ai_lines relation this test is about.
+    for (id, start, end) in [
+        ("earlier_fix", "2026-10-01T10:00:00Z", "2026-10-01T11:00:00Z"),
+        ("later_fix", "2026-10-03T10:00:00Z", "2026-10-03T11:00:00Z"),
+    ] {
+        let mut record = SessionRecord::new("codex", id);
+        record.started_at = Some(start.into());
+        record.ended_at = Some(end.into());
+        record.messages = vec![
+            MessageRecord {
+                key: format!("{id}-request"),
+                ts: Some(start.into()),
+                role: "user".into(),
+                text: format!("Implement {id}"),
+                is_compaction_summary: false,
+            },
+            MessageRecord {
+                key: format!("{id}-answer"),
+                ts: Some(end.into()),
+                role: "assistant".into(),
+                text: "The requested behavior is implemented".into(),
+                is_compaction_summary: false,
+            },
+        ];
+        store_session_record(&c, &record)?;
+        c.execute(
+            "UPDATE metadata_sessions SET repository_id=1 WHERE session_id=?1",
+            [id],
+        )?;
+    }
+    change(
+        &c,
+        "earlier_fix",
+        "2026-10-01T10:05:00Z",
+        "+",
+        &["h1", "h2", "h3", "h4"],
+    )?;
+    change(
+        &c,
+        "later_fix",
+        "2026-10-03T10:05:00Z",
+        "-",
+        &["h1", "h2", "h3", "zz"],
+    )?;
+    refresh(&c)?;
+    let (kind,): (String,) = c.query_row(
+        "SELECT relation_kind FROM derived_task_relation
+         WHERE from_session = 'earlier_fix' AND to_session = 'later_fix'",
+        [],
+        |row| Ok((row.get(0)?,)),
+    )?;
+    assert_eq!(kind, "touches_earlier_ai_lines");
+
+    // Join both tasks into one goal, same as a continuation would.
+    let a = work::resolve_member(&c, "codex:earlier_fix#0")?;
+    let b = work::resolve_member(&c, "codex:later_fix#0")?;
+    work::insert_relation(
+        &c,
+        &a,
+        &b,
+        "continuation",
+        "accepted",
+        "manual",
+        "same goal",
+        Some(1.0),
+    )?;
+
+    // The later task's own work_kind says feature; the relation says it is
+    // a defect correction of earlier AI lines. The goal must prefer rework.
+    c.execute(
+        "INSERT OR REPLACE INTO classification_override(unit_kind,unit_key,question_id,label)
+         VALUES('task','codex|later_fix|0','work_kind','feature')",
+        [],
+    )?;
+    let relation_key = crate::insights::relations::relation_unit_key(
+        &("codex".into(), "earlier_fix".into(), 0),
+        &("codex".into(), "later_fix".into(), 0),
+    );
+    c.execute(
+        "INSERT OR REPLACE INTO classification_override(unit_kind,unit_key,question_id,label)
+         VALUES('relation',?1,'rework_kind','defect_correction')",
+        [relation_key],
+    )?;
+    refresh(&c)?;
+
+    let rows = work::items(&c)?;
+    let goal = rows
+        .iter()
+        .find(|w| w.conversations == 2)
+        .expect("earlier_fix and later_fix joined into one goal");
+    assert_eq!(goal.work_kind, "rework");
+    assert_eq!(goal.work_kind_source, "relation");
+    Ok(())
+}

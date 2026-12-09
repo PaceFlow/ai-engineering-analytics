@@ -109,6 +109,10 @@ pub struct WorkItem {
     pub title: String,
     pub intent: String,
     pub intent_source: String,
+    /// feature | defect | chore | rework | unclear. `rework` always comes
+    /// from task relations (source "relation"), never from the classifier.
+    pub work_kind: String,
+    pub work_kind_source: String,
     pub started_at: Option<i64>,
     pub last_activity_at: Option<i64>,
     pub completed_at: Option<i64>,
@@ -690,6 +694,20 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
     for (id, member) in members {
         grouped.entry(groups[&id].clone()).or_default().push(member);
     }
+    // touches_earlier_ai_lines/same_branch_followup task-pair relations and
+    // their rework_kind labels (explore::rework) — distinct from the
+    // continuation/reopens work_relation rows used for goal membership above.
+    // A goal whose work merely reworks earlier AI-authored code is "rework",
+    // overriding whatever feature/defect/chore the task-level classifier said.
+    let reworked_tasks: BTreeSet<(String, String, i64)> = crate::explore::rework::relations(
+        conn,
+        &Filters::default(),
+    )?
+    .into_iter()
+    .filter(|r| matches!(r.relation_kind.as_str(), "touches_earlier_ai_lines" | "same_branch_followup"))
+    .filter(|r| r.rework_kind.as_deref().is_some_and(|kind| kind != "unclear"))
+    .map(|r| r.to)
+    .collect();
     let mut result = Vec::new();
     for (id, mut members) in grouped {
         members.sort_by(|a, b| {
@@ -705,6 +723,25 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
             .iter()
             .find(|m| !crate::classify::request::normalize(&m.task.title).goal_unavailable())
             .unwrap_or(first);
+        let is_rework = members.iter().any(|m| {
+            reworked_tasks.contains(&(
+                m.task.provider.clone(),
+                m.task.session_id.clone(),
+                m.task.task_index,
+            ))
+        });
+        let (work_kind, work_kind_source) = if is_rework {
+            ("rework".to_string(), "relation".to_string())
+        } else {
+            (
+                stated.task.work_kind.clone().unwrap_or("unclear".into()),
+                stated
+                    .task
+                    .work_kind_source
+                    .clone()
+                    .unwrap_or("missing".into()),
+            )
+        };
         let mut work = WorkItem {
             id,
             title: stated.task.title.clone(),
@@ -714,6 +751,8 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
                 .intent_source
                 .clone()
                 .unwrap_or("missing".into()),
+            work_kind,
+            work_kind_source,
             started_at: first.task.started_at.as_deref().and_then(parse_ts),
             last_activity_at: None,
             completed_at: None,
