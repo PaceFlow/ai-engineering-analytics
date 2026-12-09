@@ -1,7 +1,0 @@
-#!/bin/sh
-# DRAFT. Rejects commit messages that break the naming rules in AGENTS.md.
-# Enable once per clone:  git config core.hooksPath .githooks
-# Kept separate from Paceflow's pre-commit hook, so the two never conflict.
-root=$(git rev-parse --show-toplevel)
-py=$(command -v python3 || command -v python) || exit 0  # no Python: skip, CI still checks
-exec "$py" "$root/scripts/check_naming.py" commit-msg "$1"

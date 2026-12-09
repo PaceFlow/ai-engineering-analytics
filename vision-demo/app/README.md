@@ -18,7 +18,7 @@ Your browser opens http://127.0.0.1:8787 by itself (`--no-open` to skip that, `-
 python -m http.server 8795 --directory vision-demo/public
 ```
 
-Its install steps clone this repository and run `vision-demo/app/server.py`, so they only work once `vision-demo/` is on the default branch.
+Its install steps clone the `feat/vca-vision-demo` branch of this repository and run `vision-demo/app/server.py`. Drop `--branch feat/vca-vision-demo` from the clone command once VCA is merged into the default branch.
 
 ## What a new user sees
 

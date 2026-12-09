@@ -1,6 +1,7 @@
 """VCA vision demo: derive tasks, setup changes and work mix from git history.
 
 Rules live in vision-demo/RULES.md. Standard library only, read-only on the repo.
+The VCA website (vision-demo/app) uses build(); run this file directly to dump the data as JSON.
 
     python vision-demo/extract.py --ref origin/main
 """
@@ -203,7 +204,7 @@ def load_usage(paths: list[Path]) -> tuple[dict, dict, list[str]]:
     for p in sorted(paths, key=lambda p: str(p)):
         data = json.loads(Path(p).read_text(encoding="utf-8"))
         if data.get("schema") != "vca-usage-export/1":
-            raise SystemExit(f"{p}: not a usage export from export_usage.py")
+            raise SystemExit(f"{p}: not a vca-usage-export/1 file")
         contributors.append(data.get("contributor") or Path(p).stem)
         for s in data["sessions"]:
             sessions.setdefault(s["session"], s)
@@ -456,22 +457,13 @@ def build(repo: Path, ref: str, usage_files: list[Path] = ()) -> dict:
     }
 
 
-def render(data: dict, template: Path) -> str:
-    payload = json.dumps(data, sort_keys=True, ensure_ascii=False).replace("</", "<\\/")
-    html = template.read_text(encoding="utf-8")
-    marker = "/*__DATA__*/null"
-    if marker not in html:
-        raise SystemExit("template is missing the data marker")
-    return html.replace(marker, payload)
-
-
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", default=str(HERE.parent))
     ap.add_argument("--ref", default="HEAD")
     ap.add_argument("--out", default=str(HERE / "dist"))
     ap.add_argument("--usage", action="append", default=[],
-                    help="usage export from export_usage.py; repeat for each teammate")
+                    help="team usage export (vca-usage-export/1 JSON); repeat for each teammate")
     args = ap.parse_args(argv)
 
     data = build(Path(args.repo), args.ref, [Path(p) for p in args.usage])
@@ -479,11 +471,9 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     (out / "data.json").write_text(json.dumps(data, sort_keys=True, indent=2, ensure_ascii=False)
                                    + "\n", encoding="utf-8")
-    (out / "report.html").write_text(render(data, HERE / "template.html"), encoding="utf-8")
-    (out / "client.html").write_text(render(data, HERE / "client.html"), encoding="utf-8")
     s = data["summary"]
     print(f"{s['tasks']} tasks, {s['commits']} commits, {s['setup_changes']} setup changes, "
-          f"task coverage {s['task_coverage']:.0%} -> {out / 'report.html'}")
+          f"task coverage {s['task_coverage']:.0%} -> {out / 'data.json'}")
     return 0
 
 

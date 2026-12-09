@@ -112,7 +112,7 @@ Medians, not means. Cycle times are skewed, and one stuck PR must not move the h
 
 - **R16. Standard library only.** `extract.py` uses Python 3.10+ and `git`. No pip installs.
 - **R17. Read-only.** The extractor never writes to the repository, never fetches, and never changes branches.
-- **R18. One command.** `python vision-demo/extract.py --ref <ref>` produces `vision-demo/dist/data.json` and `vision-demo/dist/report.html`.
+- **R18. One command.** `python vision-demo/extract.py --ref <ref>` produces `vision-demo/dist/data.json`. The VCA website (`vision-demo/app`) runs the same analysis live.
 - **R19. Nothing generated is committed.** `vision-demo/dist/` stays out of git.
 - **R20. Every rule is testable.** Classification and task-grouping rules have unit tests in `vision-demo/test_extract.py`, run with `python -m unittest`.
 
@@ -122,18 +122,15 @@ Medians, not means. Cycle times are skewed, and one stuck PR must not move the h
 
 Usage comes from each engineer's own machine, never from someone else's. The data in a report covers only the people who shared an export.
 
-- **R21. Numbers only.** `export_usage.py` exports tokens, cost, model, last-active date and commit matches. It never exports prompts, responses, code, file paths, emails or device ids. Session ids are hashed. The database is opened read-only.
+- **R21. Numbers only.** A usage export (`vca-usage-export/1`) holds tokens, cost, model, last-active date and commit matches. It never exports prompts, responses, code, file paths, emails or device ids. Session ids are hashed. The database is opened read-only.
 - **R22. Cost follows the code.** A session's cost is split across the mainline commits it wrote, in proportion to `share_of_ai` (the share of that session's AI-written lines that landed in the commit). If a session's shares add up to more than 1, they are scaled down to 1, so no cost is counted twice. A task's cost is the sum over its commits.
 - **R23. Unspent is not zero.** Cost that never reached the mainline (exploration, abandoned work, other branches) counts in the total but in no task. A task with no matching session shows **no record**, never `$0`: it may have used AI on a machine that didn't share data.
 - **R24. Unknown cost stays unknown.** If any session behind a task has no cost, the task's cost is marked incomplete (`+`) and left out of the median.
 - **R25. No synthetic usage in a shared report.** Test exports live only in unit tests or throwaway folders.
 
-### How teammates share usage
+### Team usage
 
-1. Run `vca ingest` (or `paceflow ingest`) on your machine so the database is up to date.
-2. Run `python vision-demo/export_usage.py --name <first-name>`. It writes `usage-<name>.json` and prints what's in it.
-3. Share the file. Whoever builds the report adds one `--usage` flag per file:
-   `python vision-demo/extract.py --ref <ref> --usage usage-daniel.json --usage usage-tadas.json`
+The VCA website reads AI usage straight from the agents on the user's own computer. Team-wide usage, merged from several machines with `--usage` files, is not part of the website; Paceflow covers that.
 
 ---
 
