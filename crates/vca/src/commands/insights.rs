@@ -40,6 +40,7 @@ pub fn filters_from_args(args: &InsightFilterArgs) -> Filters {
         search: args.search.clone(),
         intent: args.intent.clone(),
         outcome: args.outcome.clone(),
+        work_kind: args.work_kind.clone(),
         min_cost: args.min_cost,
         ..Filters::default()
     }
