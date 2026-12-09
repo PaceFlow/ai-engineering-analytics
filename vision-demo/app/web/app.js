@@ -3,6 +3,8 @@
 
 // ------------------------------------------------------------------ helpers
 const $ = (s, el = document) => el.querySelector(s);
+// Replace an element's children, skipping null/false the way h() does (raw replaceChildren would print "null").
+function put(el, ...kids) { el.replaceChildren(...kids.flat(Infinity).filter(k => k != null && k !== false)); }
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -79,7 +81,7 @@ function route() {
 const go = hash => { if (location.hash === hash) route(); else location.hash = hash; };
 function mount(...nodes) {
   const main = $('#main'), y = scrollY, same = S.lastHash === location.hash;
-  main.replaceChildren(...nodes);
+  put(main, ...nodes);
   S.lastHash = location.hash;
   window.scrollTo(0, same ? y : 0);
   setCrumbs();
@@ -99,7 +101,7 @@ function setCrumbs(extra) {
       h('a', {href: '#/', class: 'tiny'}, 'Change')));
   }
   if (extra) kids.push(extra);
-  c.replaceChildren(...kids);
+  put(c, ...kids);
 }
 
 // ------------------------------------------------------------------ 1. welcome
@@ -194,10 +196,10 @@ async function viewScan() {
       r.icon.replaceWith(tick); r.icon = tick;
       r.text.textContent = info.error ? 'Couldn’t read: ' + info.error : info.sessions ? plural(info.sessions, r.a === 'cursor' ? 'workspace' : 'session') + ' found' : 'Nothing found on this computer';
     }
-  } catch (e) { return summary.replaceChildren(errorBox(e)); }
+  } catch (e) { return put(summary, errorBox(e)); }
   S.scan = result;
   const ready = result.projects.filter(p => p.git && p.exists).length;
-  summary.replaceChildren(h('div', {class: 'card pad fade-in', style: {marginTop: '20px', display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'center', justifyContent: 'space-between'}},
+  put(summary, h('div', {class: 'card pad fade-in', style: {marginTop: '20px', display: 'flex', flexWrap: 'wrap', gap: '16px', alignItems: 'center', justifyContent: 'space-between'}},
     h('div', {}, h('b', {style: {fontSize: '18px'}}, 'Found ' + plural(result.projects.length, 'folder') + '.'),
       h('div', {class: 'muted'}, ready + ' of them ' + (ready === 1 ? 'is a project' : 'are projects') + ' with git history, ready to track.')),
     h('button', {class: 'btn primary', type: 'button', onclick: () => go('#/projects')}, 'Choose a project →')));
@@ -247,14 +249,14 @@ async function viewProjects() {
     toggle.textContent = S.showAll ? 'Hide folders without git' : 'Show ' + plural(other, 'folder') + ' without git';
     toggle.hidden = !other;
     count.textContent = shown.length ? 'Showing ' + plural(shown.length, 'project') + ', most AI activity first.' : '';
-    grid.replaceChildren(...(shown.length ? shown.map(projectCard) : [h('div', {class: 'empty'},
+    put(grid, ...(shown.length ? shown.map(projectCard) : [h('div', {class: 'empty'},
       q ? 'No projects match “' + S.query + '”.' : 'None of the folders your agents worked in has git history yet. Add a project folder below, or show all folders.')]));
   }
   function projectCard(p) {
     const ok = p.git && p.exists;
     const agents = Object.entries(p.agents);
     const total = agents.reduce((s, [, v]) => s + v.sessions, 0);
-    return h('div', {role: 'listitem'}, h(ok ? 'button' : 'div', {class: 'project', type: ok ? 'button' : null, 'aria-disabled': ok ? null : 'true',
+    return h('div', {role: 'listitem', class: 'pitem'}, h(ok ? 'button' : 'div', {class: 'project', type: ok ? 'button' : null, 'aria-disabled': ok ? null : 'true',
       onclick: ok ? () => go('#/p/' + p.id) : null},
       h('span', {class: 'badge ' + (ok ? 'ok' : 'no')}, ok ? 'Ready to track' : !p.exists ? 'Folder no longer exists' : 'No git history'),
       h('h3', {}, p.name), h('span', {class: 'path'}, p.path),
@@ -262,7 +264,7 @@ async function viewProjects() {
         AGENT[a].name + ' · ' + (a === 'cursor' ? plural(v.requests, 'request') : plural(v.sessions, 'session')))) : h('span', {class: 'chip'}, 'Added by you')),
       h('div', {class: 'foot'}, h('span', {}, total ? 'Last AI activity ' + ago(p.last) : 'No AI sessions yet'),
         ok ? h('span', {class: 'go'}, 'Track →') : h('span', {}, 'VCA needs commit history'))),
-      p.manual ? h('button', {class: 'btn link tiny', type: 'button', style: {marginTop: '8px'}, 'aria-label': 'Forget ' + p.name, onclick: async () => {
+      p.manual ? h('button', {class: 'btn link tiny forget', type: 'button', 'aria-label': 'Forget ' + p.name, onclick: async () => {
         store.set('folders', store.get('folders', []).filter(f => f !== p.path));
         try { S.scan = await api('/api/remove-folder', {path: p.path}); } catch (e) { /* listed until next scan */ }
         draw();
@@ -387,6 +389,9 @@ function chartSection(D, E, W, used) {
   D.tasks.forEach(t => { const i = idx[monday(t.end)]; if (i != null && t.cycle_days != null) cyc[i].push(t.cycle_days); });
   const med = a => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
   let series, max = 1, ticks, legend, note, fmt;
+  // Agents with real token counts on this project: the only ones worth a filter or a colour key.
+  const tokAgents = used.filter(a => (D.ai.weekly[a] || []).some(v => v > 0));
+  if (S.prov !== 'all' && !tokAgents.includes(S.prov)) S.prov = 'all';
   if (S.metric === 'work') {
     series = W.map(w => [[w.defect + w.rework, CLS.defect[1]], [w.feature, CLS.feature[1]], [w.chore, CLS.chore[1]], [w.unclassified, CLS.unclassified[1]]]);
     max = Math.max(10, Math.ceil(Math.max(...W.map(w => w.feature + w.defect + w.rework + w.chore + w.unclassified)) / 10) * 10);
@@ -412,7 +417,7 @@ function chartSection(D, E, W, used) {
     series = W.map((_, i) => keys.map(k => [D.ai.weekly[k][i], AGENT[k].hex]));
     max = Math.max(1, ...aiSeries(D)); const step = Math.pow(10, Math.floor(Math.log10(max))); max = Math.ceil(max / step) * step;
     ticks = [0, max / 2, max].map(v => [v / max, kTok(v)]);
-    legend = (used.length ? used : Object.keys(D.ai.weekly)).map(a => [AGENT[a].name, AGENT[a].hex]);
+    legend = tokAgents.map(a => [AGENT[a].name, AGENT[a].hex]);
     note = (S.prov === 'cursor' || (S.prov === 'all' && used.includes('cursor')) ? 'Cursor doesn’t record tokens, so it isn’t in this chart. ' : '') +
       (S.prov !== 'all' && !D.ai.sessions[S.prov] ? AGENT[S.prov].name + ' has no sessions on this project on this computer. ' : '') +
       'AI output tokens per week' + (D.ai.first_day ? ', from ' + fmtD(D.ai.first_day) + '.' : '. No AI history found for this project.');
@@ -420,9 +425,10 @@ function chartSection(D, E, W, used) {
   }
   const e = E[S.sel];
   const lo = iso(dt(e.date).getTime() - 42 * DAY), hi = iso(Math.min(dt(e.date).getTime() + 42 * DAY, t0 + span));
-  const shade = (a, b, tint, label) => h('div', {class: 'shade', style: {left: xp(a) + '%', width: Math.max(0, xp(b) - xp(a)) + '%', background: tint}}, h('span', {}, label));
   let last = -99, lvl = 0;
   const plotW = Math.max(240, Math.min(1180, innerWidth) - (innerWidth <= 720 ? 32 + 36 + 40 : 56 + 48 + 46));
+  // The label only shows when its band is wide enough to hold it (a change near the chart edge has a clipped band).
+  const shade = (a, b, tint, label) => { const w = Math.max(0, xp(b) - xp(a)); return h('div', {class: 'shade', style: {left: xp(a) + '%', width: w + '%', background: tint}}, w / 100 * plotW >= 110 ? h('span', {}, label) : null); };
   const gap = 30 / plotW * 100;  // flags closer than ~30px stack upwards
   let maxLvl = 0;
   const flags = E.map((ev, i) => {
@@ -440,7 +446,7 @@ function chartSection(D, E, W, used) {
     h('div', {class: 'controls'},
       h('div', {class: 'seg', role: 'tablist', 'aria-label': 'What to show'}, M.map(([id, label]) => h('button', {role: 'tab', type: 'button', 'aria-selected': String(S.metric === id),
         onclick: () => { S.metric = id; drawDashboard(); requestAnimationFrame(() => { const b = document.querySelector('.seg [aria-selected="true"]'); b && b.focus({preventScroll: true}); }); }}, label))),
-      S.metric === 'ai' ? h('div', {class: 'pills', role: 'group', 'aria-label': 'Which AI'}, [['all', 'All agents'], ...[...new Set([...used, ...S.picked])].filter(a => AGENT[a] && D.ai.weekly[a]).map(a => [a, AGENT[a].name])].map(([id, label]) =>
+      S.metric === 'ai' && tokAgents.length > 1 ? h('div', {class: 'pills', role: 'group', 'aria-label': 'Which AI'}, [['all', 'All agents'], ...tokAgents.map(a => [a, AGENT[a].name])].map(([id, label]) =>
         h('button', {class: 'pill', type: 'button', 'aria-pressed': String(S.prov === id), onclick: () => { S.prov = id; drawDashboard(); }},
           id !== 'all' ? h('i', {style: {background: AGENT[id].c}}) : null, label))) : null),
     h('div', {class: 'chart', role: 'group', 'aria-label': M.find(m => m[0] === S.metric)[1] + ' per week, with ' + plural(E.length, 'change') + ' to the AI setup marked as numbered flags'},
@@ -563,7 +569,7 @@ function openGuide() {
   const where = location.hash.startsWith('#/p/') ? 4 : location.hash.startsWith('#/projects') ? 3 : location.hash.startsWith('#/scan') ? 2 : 1;
   const onDash = where === 4 && S.data && S.data.events.length;
   const body = $('#guide-body');
-  body.replaceChildren(
+  put(body, 
     h('h3', {}, 'Getting started'),
     h('ol', {class: 'gsteps'}, [['Pick your agents', 'Tell VCA which AI tools you code with.'], ['Find projects', 'VCA reads their history on this computer.'],
       ['Choose a project', 'Pick one with git history.'], ['Explore', 'Click the numbered flags to see what each change did.']].map(([t, d], i) =>
