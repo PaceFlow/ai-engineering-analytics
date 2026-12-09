@@ -699,15 +699,22 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
     // continuation/reopens work_relation rows used for goal membership above.
     // A goal whose work merely reworks earlier AI-authored code is "rework",
     // overriding whatever feature/defect/chore the task-level classifier said.
-    let reworked_tasks: BTreeSet<(String, String, i64)> = crate::explore::rework::relations(
-        conn,
-        &Filters::default(),
-    )?
-    .into_iter()
-    .filter(|r| matches!(r.relation_kind.as_str(), "touches_earlier_ai_lines" | "same_branch_followup"))
-    .filter(|r| r.rework_kind.as_deref().is_some_and(|kind| kind != "unclear"))
-    .map(|r| r.to)
-    .collect();
+    let reworked_tasks: BTreeSet<(String, String, i64)> =
+        crate::explore::rework::relations(conn, &Filters::default())?
+            .into_iter()
+            .filter(|r| {
+                matches!(
+                    r.relation_kind.as_str(),
+                    "touches_earlier_ai_lines" | "same_branch_followup"
+                )
+            })
+            .filter(|r| {
+                r.rework_kind
+                    .as_deref()
+                    .is_some_and(|kind| kind != "unclear")
+            })
+            .map(|r| r.to)
+            .collect();
     let mut result = Vec::new();
     for (id, mut members) in grouped {
         members.sort_by(|a, b| {

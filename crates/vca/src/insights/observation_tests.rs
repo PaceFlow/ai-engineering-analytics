@@ -992,7 +992,11 @@ fn goal_reworking_earlier_ai_lines_is_labeled_rework_over_its_own_work_kind() ->
     // which would make these two sessions one same_branch_followup root and
     // mask the touches_earlier_ai_lines relation this test is about.
     for (id, start, end) in [
-        ("earlier_fix", "2026-10-01T10:00:00Z", "2026-10-01T11:00:00Z"),
+        (
+            "earlier_fix",
+            "2026-10-01T10:00:00Z",
+            "2026-10-01T11:00:00Z",
+        ),
         ("later_fix", "2026-10-03T10:00:00Z", "2026-10-03T11:00:00Z"),
     ] {
         let mut record = SessionRecord::new("codex", id);

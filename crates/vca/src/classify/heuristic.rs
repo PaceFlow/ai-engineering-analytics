@@ -240,6 +240,7 @@ fn pick_precedence(kinds: &[&'static str]) -> Option<&'static str> {
 /// 4. The existing fix-like-commit-message regex, over commit subjects, the
 ///    branch name, then the task's first request.
 /// 5. The already-computed `intent`/`purpose`/`corrective_subtype` labels.
+///
 /// `rework` is never returned here: it is decided from task relations, not
 /// from this per-task signal (see insights::work / explore::rework).
 pub fn task_work_kind(
@@ -303,7 +304,9 @@ fn bug_labeled_commit_shas(conn: &Connection) -> Result<BTreeSet<(String, String
          WHERE gi.bug_candidate_flag = 1 AND lu.owning_pr_number IS NOT NULL",
     )?;
     let rows = stmt
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows.into_iter().collect())
 }
@@ -404,8 +407,9 @@ pub(crate) fn load_commit_signals(
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut by_session: HashMap<(String, String), Vec<(String, String, i64, String)>> =
-        HashMap::new();
+    // (repo_root, commit_sha, commit_time_ms, subject)
+    type SessionCommit = (String, String, i64, String);
+    let mut by_session: HashMap<(String, String), Vec<SessionCommit>> = HashMap::new();
     for (provider, session_id, repo_root, sha, time, subject) in rows {
         let Some(time) = parse_ts(&time) else {
             continue;
@@ -453,10 +457,8 @@ pub(crate) fn load_commit_signals(
                     crate::event_identity::repo_key_for_repo_root(Some(repo_root))
                         .is_some_and(|repo_key| bug_shas.contains(&(repo_key, sha.clone())))
                 });
-                if flagged {
-                    if let Some(entry) = signals.get_mut(key) {
-                        entry.issue_bug_label = true;
-                    }
+                if flagged && let Some(entry) = signals.get_mut(key) {
+                    entry.issue_bug_label = true;
                 }
             }
         }
@@ -1043,10 +1045,22 @@ Reply as a comment.",
 
     #[test]
     fn conventional_commit_kind_examples() {
-        assert_eq!(conventional_commit_kind("feat(cost): add token budget"), Some("feature"));
-        assert_eq!(conventional_commit_kind("fix(delivery): handle empty queue"), Some("defect"));
-        assert_eq!(conventional_commit_kind("chore(release): bump version"), Some("chore"));
-        assert_eq!(conventional_commit_kind("ci: enforce rustfmt"), Some("chore"));
+        assert_eq!(
+            conventional_commit_kind("feat(cost): add token budget"),
+            Some("feature")
+        );
+        assert_eq!(
+            conventional_commit_kind("fix(delivery): handle empty queue"),
+            Some("defect")
+        );
+        assert_eq!(
+            conventional_commit_kind("chore(release): bump version"),
+            Some("chore")
+        );
+        assert_eq!(
+            conventional_commit_kind("ci: enforce rustfmt"),
+            Some("chore")
+        );
         assert_eq!(
             conventional_commit_kind("refactor: split analytics.rs into modules"),
             Some("chore")
@@ -1060,18 +1074,27 @@ Reply as a comment.",
             conventional_commit_kind("Note: this also fixes the sync job"),
             None
         );
-        assert_eq!(conventional_commit_kind("refresh stale habits snapshot"), None);
+        assert_eq!(
+            conventional_commit_kind("refresh stale habits snapshot"),
+            None
+        );
     }
 
     #[test]
     fn branch_prefix_kind_examples() {
-        assert_eq!(branch_prefix_kind("feat/cross-device-multi-user-sync"), Some("feature"));
+        assert_eq!(
+            branch_prefix_kind("feat/cross-device-multi-user-sync"),
+            Some("feature")
+        );
         assert_eq!(
             branch_prefix_kind("fix/windows-cursor-path-normalization"),
             Some("defect")
         );
         assert_eq!(branch_prefix_kind("chore/clippy-fmt-sweep"), Some("chore"));
-        assert_eq!(branch_prefix_kind("refactor/simplify-ingest-progress"), Some("chore"));
+        assert_eq!(
+            branch_prefix_kind("refactor/simplify-ingest-progress"),
+            Some("chore")
+        );
         // Ticket-style branches have no recognized prefix.
         assert_eq!(
             branch_prefix_kind("PAC-1090-fix-multica-session-fragmentation"),
@@ -1089,7 +1112,13 @@ Reply as a comment.",
         // The commit says fix (defect); the branch says feat (feature). Tier
         // 1 (commit type) outranks tier 3 (branch prefix).
         assert_eq!(
-            task_work_kind("Add CSV export", "feature", "new_capability", "not_applicable", &signals),
+            task_work_kind(
+                "Add CSV export",
+                "feature",
+                "new_capability",
+                "not_applicable",
+                &signals
+            ),
             "defect"
         );
     }
@@ -1138,7 +1167,13 @@ Reply as a comment.",
             "feature"
         );
         assert_eq!(
-            task_work_kind("Review this PR for correctness", "review", "other", "not_applicable", &no_commits),
+            task_work_kind(
+                "Review this PR for correctness",
+                "review",
+                "other",
+                "not_applicable",
+                &no_commits
+            ),
             "chore"
         );
     }
@@ -1151,7 +1186,13 @@ Reply as a comment.",
             issue_bug_label: true,
         };
         assert_eq!(
-            task_work_kind("Add CSV export", "feature", "new_capability", "not_applicable", &signals),
+            task_work_kind(
+                "Add CSV export",
+                "feature",
+                "new_capability",
+                "not_applicable",
+                &signals
+            ),
             "defect"
         );
     }

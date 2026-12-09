@@ -4,6 +4,24 @@ Lessons from incidents and investigations that the code alone doesn't make obvio
 Add an entry when something cost real time to find. Keep each entry short: what happened,
 why, and the rule to follow now. Newest first.
 
+## Two GitHub bug-signal tables answer different questions (2026-12)
+
+**What happened:** building the `work_kind` classifier's "linked issue already labeled a
+bug" signal (PAC-1092), it was easy to reach for `event_commit_bug_signal` / the
+`bug_after_merge_flag` machinery in `analytics.rs` by name alone.
+
+**Why:** that table answers "did a bug appear *after* this commit landed" (regression
+detection: a later fix-like commit's removed line-hashes match an earlier commit's added
+ones), which is what `explore::rework`'s L2 defect-evidence ladder needs. It says nothing
+about whether the commit's *own* linked issue was already triaged as a bug *before* the
+fix. That second question is answered by joining `fact_github_commit_pr_lookup` →
+`fact_github_issue_fix_pull_request` → `fact_github_issue.bug_candidate_flag`
+(`github/sync.rs::is_bug_issue_candidate`), a chain nothing else in `classify/` consumed.
+
+**Rule:** "was this commit's issue already a labeled bug" and "did this commit's lines get
+reverted/fixed later" are different evidence chains with similarly-named tables; check
+which question is actually being asked before picking one.
+
 ## Queues keyed by repository path must not fan out to every alias (2026-11)
 
 **What happened:** an incremental `vca ingest` after a parser-version bump wrote ~800 GB in

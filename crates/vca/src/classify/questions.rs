@@ -173,10 +173,7 @@ pub const FEEDBACK: [(&str, &str); 8] = [
 /// absent: a goal is labeled rework from task relations and `rework_kind`
 /// (see insights::relations / explore::rework), never asked of Jev here.
 pub const WORK_KINDS: [(&str, &str); 4] = [
-    (
-        "feature",
-        "Adds new user-visible behavior or capability.",
-    ),
+    ("feature", "Adds new user-visible behavior or capability."),
     (
         "defect",
         "Repairs behavior that was wrong: a bug, regression or failing build.",

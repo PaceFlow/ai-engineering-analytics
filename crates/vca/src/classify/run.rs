@@ -985,10 +985,8 @@ fn load_commit_signals_for_session(
                     crate::event_identity::repo_key_for_repo_root(Some(repo_root))
                         .is_some_and(|repo_key| bug_shas.contains(&(repo_key, sha.clone())))
                 });
-                if flagged {
-                    if let Some(entry) = signals.get_mut(task) {
-                        entry.issue_bug_label = true;
-                    }
+                if flagged && let Some(entry) = signals.get_mut(task) {
+                    entry.issue_bug_label = true;
                 }
             }
         }
