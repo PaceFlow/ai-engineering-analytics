@@ -3896,7 +3896,7 @@ pub(crate) fn is_fix_like_commit_message(message: &str) -> bool {
     regex.is_match(message)
 }
 
-fn is_revert_commit_message(message: &str) -> bool {
+pub(crate) fn is_revert_commit_message(message: &str) -> bool {
     let trimmed = message.trim_start();
     trimmed.starts_with("Revert ")
         || trimmed.starts_with("revert ")
