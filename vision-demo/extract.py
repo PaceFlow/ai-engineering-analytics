@@ -475,6 +475,13 @@ def build(repo: Path, ref: str, usage_files: list[Path] = ()) -> dict:
     for t in tasks:
         weeks[iso_week(datetime.fromisoformat(t["end"]))]["tasks"] += 1
 
+    # daily series: commits by the day they were written, tasks by the day they merged
+    days: dict[str, dict] = {}
+    for item in work:
+        days.setdefault(item["date"], {"commits": 0, "tasks": 0})["commits"] += 1
+    for t in tasks:
+        days.setdefault(t["end"], {"commits": 0, "tasks": 0})["tasks"] += 1
+
     usage = join_usage(tasks, work, weeks, usage_files)
     for x in work:
         x.pop("full", None)
@@ -501,6 +508,7 @@ def build(repo: Path, ref: str, usage_files: list[Path] = ()) -> dict:
         "tasks": sorted(tasks, key=lambda t: (t["end"], t["id"])),
         "events": events,
         "weeks": list(weeks.values()),
+        "days": dict(sorted(days.items())),
         "unlinked_sample": [x for x in work if not x["task"]][-12:],
         "not_measured": ([] if usage else ["Tokens and cost per task", "Sessions per task"])
         + ["Human interventions", "Escaped defects", "A/B experiments"],

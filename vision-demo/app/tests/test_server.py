@@ -72,7 +72,23 @@ class Fixture(unittest.TestCase):
         jsonl(home / ".claude" / "projects" / "p1" / "s1.jsonl", [
             {"type": "user", "cwd": repo_s, "timestamp": "2026-03-03T09:00:00Z", "message": {"content": "secret prompt"}},
             {"type": "assistant", "cwd": repo_s, "timestamp": "2026-03-03T09:01:00Z", "message": {"id": "m1", "usage": {"output_tokens": 100}}},
-            {"type": "assistant", "cwd": repo_s, "timestamp": "2026-03-03T09:01:05Z", "message": {"id": "m1", "usage": {"output_tokens": 150}}},
+            {"type": "assistant", "cwd": repo_s, "timestamp": "2026-03-03T09:01:05Z", "message": {
+                "id": "m1", "model": "claude-opus-5-5",
+                "usage": {"output_tokens": 150, "input_tokens": 1000, "cache_read_input_tokens": 1000000,
+                          "cache_creation_input_tokens": 2000, "cache_creation": {"ephemeral_1h_input_tokens": 1000}}}},
+            # Not prompts: a tool result, a command echo, an interruption and a hidden meta message.
+            {"type": "user", "cwd": repo_s, "timestamp": "2026-03-03T09:02:00Z",
+             "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}},
+            {"type": "user", "cwd": repo_s, "timestamp": "2026-03-03T09:03:00Z", "message": {"content": "<command-name>/clear</command-name>"}},
+            {"type": "user", "cwd": repo_s, "timestamp": "2026-03-03T09:04:00Z", "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}},
+            {"type": "user", "isMeta": True, "cwd": repo_s, "timestamp": "2026-03-03T09:05:00Z", "message": {"content": "meta"}},
+            {"type": "user", "cwd": repo_s, "timestamp": "2026-03-03T09:06:00Z", "message": {"content": [{"type": "text", "text": "second prompt"}]}},
+        ])
+        # A subagent's own file: its tokens are spend, but it is not a session and has no prompts of yours.
+        jsonl(home / ".claude" / "projects" / "p1" / "s1" / "subagents" / "agent-a.jsonl", [
+            {"type": "user", "isSidechain": True, "cwd": repo_s, "timestamp": "2026-03-03T09:07:00Z", "message": {"content": "do the thing"}},
+            {"type": "assistant", "isSidechain": True, "cwd": repo_s, "timestamp": "2026-03-03T09:08:00Z",
+             "message": {"id": "m9", "model": "mystery-model", "usage": {"output_tokens": 10, "input_tokens": 90}}},
         ])
         jsonl(home / ".claude" / "projects" / "p2" / "s2.jsonl", [
             {"type": "assistant", "cwd": wt_s, "timestamp": "2026-03-04T09:00:00Z", "message": {"id": "m2", "usage": {"output_tokens": 50}}},
@@ -83,7 +99,10 @@ class Fixture(unittest.TestCase):
         # Codex: output tokens come from token_count events.
         jsonl(home / ".codex" / "sessions" / "2026" / "03" / "03" / "rollout-a.jsonl", [
             {"timestamp": "2026-03-03T08:00:00Z", "type": "session_meta", "payload": {"cwd": repo_s, "timestamp": "2026-03-03T08:00:00Z"}},
-            {"timestamp": "2026-03-03T08:01:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"output_tokens": 40}}}},
+            {"timestamp": "2026-03-03T08:00:30Z", "type": "turn_context", "payload": {"model": "gpt-5.4"}},
+            {"timestamp": "2026-03-03T08:00:40Z", "type": "event_msg", "payload": {"type": "user_message", "message": "secret prompt"}},
+            {"timestamp": "2026-03-03T08:01:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {
+                "input_tokens": 1000, "cached_input_tokens": 400, "output_tokens": 40, "reasoning_output_tokens": 30}}}},
             {"timestamp": "2026-03-03T08:02:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": None}},
             {"timestamp": "2026-03-03T08:03:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"output_tokens": 60}}}},
         ])
@@ -106,6 +125,7 @@ class Fixture(unittest.TestCase):
         con.execute("create table message (id text, session_id text, time_created integer, data text)")
         con.execute("insert into session values ('o1', ?, 1772528400000, 1772532000000)", (repo_s,))
         con.execute("insert into message values ('x', 'o1', 1772528400000, ?)", (json.dumps({"tokens": {"output": 30}}),))
+        con.execute("insert into message values ('u', 'o1', 1772528300000, ?)", (json.dumps({"role": "user"}),))
         con.commit()
         con.close()
 
@@ -155,6 +175,44 @@ class ReaderTests(Fixture):
         (s,) = server.read_codex()
         self.assertEqual(s["out"], 100)
 
+    def test_counts_only_the_prompts_you_typed(self):
+        s = next(x for x in server.read_claude() if x["id"] == "s1" and not x.get("subagent"))
+        self.assertEqual(s["prompts"], {"2026-03-03": 2})
+        (c,) = server.read_codex()
+        self.assertEqual(c["prompts"], {"2026-03-03": 1})
+        (o,) = server.read_opencode()
+        self.assertEqual(sum(o["prompts"].values()), 1)
+        (cu,) = server.read_cursor()
+        self.assertEqual(sum(cu["prompts"].values()), 2)  # each Cursor request is one you started
+
+    def test_claude_cost_uses_list_prices_and_cache_rates(self):
+        s = next(x for x in server.read_claude() if x["id"] == "s1" and not x.get("subagent"))
+        # 1000 fresh x $4 + 1M cache reads x $0.20 + 1000 5-min writes x $5 + 1000 1-hour writes x $8 + 150 out x $20
+        self.assertAlmostEqual(s["cost"]["2026-03-03"], 0.22, places=6)
+        self.assertEqual(s["tok"]["2026-03-03"], 1_003_150)
+        self.assertEqual(s["unpriced"], {})
+
+    def test_codex_cost_counts_cached_input_once_and_reasoning_inside_output(self):
+        (c,) = server.read_codex()
+        # First event: 600 fresh x $2.50 + 400 cached x $0.25 + 40 output x $15 (reasoning is already part of
+        # output). Second event: 60 output x $15, same model.
+        self.assertAlmostEqual(c["cost"]["2026-03-03"], 0.0031, places=6)
+        self.assertEqual(c["unpriced"], {})
+
+    def test_subagent_tokens_count_but_not_as_a_session(self):
+        sub = next(x for x in server.read_claude() if x.get("subagent"))
+        self.assertEqual((sub["prompts"], sub["unpriced"]), ({}, {"2026-03-03": 100}))
+        result = server.scan(["claude"])
+        self.assertEqual(result["agents"]["claude"]["sessions"], 3)
+
+    def test_prices_match_the_most_specific_model(self):
+        self.assertEqual(server.price_for("claude-opus-5-5")[0], 4.0)
+        self.assertEqual(server.price_for("claude-opus-5")[0], 5.0)
+        self.assertEqual(server.price_for("anthropic/claude-sonnet-5-5")[4], 10.0)
+        self.assertEqual(server.price_for("openai/gpt-5.4-mini")[0], 0.75)
+        self.assertIsNone(server.price_for("mystery-model"))
+        self.assertIsNone(server.cost_usd(None, out=10))
+
     def test_cursor_counts_requests_not_tokens(self):
         (s,) = server.read_cursor()
         self.assertEqual((s["requests"], s["out"], s["days"]), (2, 0, {}))
@@ -171,7 +229,7 @@ class ProjectTests(Fixture):
         p = self.project(result, self.repo)
         self.assertTrue(p["git"])
         self.assertEqual(p["agents"]["claude"]["sessions"], 2)  # repo + worktree
-        self.assertEqual(p["agents"]["claude"]["out"], 200)
+        self.assertEqual(p["agents"]["claude"]["out"], 210)  # 150 + 50 + 10 from the subagent
         self.assertEqual(set(p["agents"]), {"claude", "codex", "cursor", "opencode"})
 
     def test_folder_without_git_is_listed_but_not_trackable(self):
@@ -211,12 +269,41 @@ class AnalysisTests(Fixture):
         data = server.analyze(self.project(result, self.repo), "main")
         self.assertEqual([e["files"] for e in data["events"]], [["AGENTS.md"]])
         self.assertEqual(data["summary"]["tasks"], 1)
-        self.assertEqual(sum(data["ai"]["weekly"]["claude"]), 200)
+        self.assertEqual(sum(data["ai"]["weekly"]["claude"]), 210)  # includes the subagent
         self.assertEqual(sum(data["ai"]["weekly"]["codex"]), 100)
         self.assertEqual(sum(data["ai"]["weekly"]["opencode"]), 30)
         self.assertEqual(data["ai"]["first_day"], "2026-03-03")  # Cursor has no tokens, so it doesn't set the start
         self.assertEqual(data["ai"]["cursor_requests"], 2)
         self.assertEqual(data["project"]["authors"], 1)
+
+    def test_analyze_adds_daily_numbers(self):
+        result = server.scan(["claude", "codex", "cursor", "opencode"])
+        data = server.analyze(self.project(result, self.repo), "main")
+        day = data["daily_ai"]["2026-03-03"]
+        self.assertEqual(day["prompts"], {"claude": 2, "codex": 1, "opencode": 1, "cursor": 1})
+        self.assertAlmostEqual(day["cost"], 0.22 + 0.0031, places=4)
+        self.assertEqual(day["unpriced"], 130)  # the subagent's unknown model, and OpenCode with no model
+        self.assertEqual(data["days"]["2026-03-05"], {"commits": 0, "tasks": 1})  # the login merge
+        self.assertEqual(data["days"]["2026-03-03"]["commits"], 1)
+        self.assertRegex(data["today"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertNotIn("secret prompt", json.dumps(data))
+        self.assertNotIn("second prompt", json.dumps(data))
+
+    def test_open_work_lists_unmerged_branches_once(self):
+        git(self.repo, "checkout", "-q", "-b", "feat/stuck", "main")
+        commit(self.repo, "stuck.py", "1\n", "start stuck work", "2026-03-07T10:00:00Z")
+        commit(self.repo, "stuck.py", "2\n", "more stuck work", "2026-03-08T10:00:00Z")
+        git(self.repo, "checkout", "-q", "main")
+        try:
+            work = server.open_work(str(self.repo), "main")
+            self.assertEqual([(w["ref"], w["ahead"], w["last"], w["subject"]) for w in work],
+                             [("feat/stuck", 2, "2026-03-08", "more stuck work")])
+            self.assertEqual(server.trunk(str(self.repo)), "main")
+            data = server.analyze({"id": "x", "name": "repo", "path": str(self.repo)}, "feat/stuck")
+            self.assertEqual(data["wip_base"], "main")  # measured against the trunk, whatever branch you view
+            self.assertEqual([w["ref"] for w in data["wip"]], ["feat/stuck"])
+        finally:
+            git(self.repo, "branch", "-q", "-D", "feat/stuck")
 
 
 

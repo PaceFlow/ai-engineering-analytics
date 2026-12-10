@@ -44,18 +44,24 @@ Its install steps clone the `feat/vca-vision-demo` branch of this repository and
 1. **Pick your agents.** Claude Code, Codex, Cursor and OpenCode, each marked "Found on this computer" or not. GitHub Copilot is "Coming soon". Anything else can be requested (opens a GitHub issue).
 2. **Find projects.** VCA reads each agent's history, one at a time, and shows what it found.
 3. **Choose a project.** Every folder the agents worked in, grouped by git repository (worktrees fold into their repo), with session counts and last activity. Folders without git are hidden by default; any repo can be added by path.
-4. **Explore.** The dashboard opens on the branch with the most AI-setup changes. It shows a timeline with numbered flags, before/after numbers for each change, the tasks around it, an estimate of when the next verdict is due, and recommendations backed by evidence (including Paceflow when the data calls for it).
+4. **Explore.** The dashboard opens on the branch with the most AI-setup changes. It starts with **What needs you** (branches that stopped moving, nothing reaching the branch despite prompts, days without prompts, an unusually expensive day, a setup change still being measured) and **How it's going**: the last 7, 14, 28 or 90 days compared with the period before, a daily chart (tasks, commits, your prompts, cost, tokens) with setup changes marked, a day detail, and **Save as PDF**. Below that is a timeline with numbered flags, before/after numbers for each change, the tasks around it, an estimate of when the next verdict is due, and recommendations backed by evidence (including Paceflow when the data calls for it).
 
-A **Guide** button is on every screen, and a 5-step tour runs the first time the dashboard opens (replay it from the Guide).
+A **Guide** button is on every screen, and a 7-step tour runs the first time the dashboard opens (replay it from the Guide).
 
 ## Where the data comes from
 
 | Agent | Read from | What is counted |
 |---|---|---|
-| Claude Code | `~/.claude/projects/*/*.jsonl` | sessions, output tokens per day |
-| Codex | `~/.codex/sessions/**/*.jsonl` | sessions, output tokens per day |
-| Cursor | `Cursor/User/workspaceStorage` under `%APPDATA%` (Windows), `~/Library/Application Support` (macOS) or `~/.config` (Linux) | AI requests per workspace (Cursor stores no tokens) |
-| OpenCode | `~/.local/share/opencode/opencode.db` | sessions, output tokens when recorded |
+| Claude Code | `~/.claude/projects/*/*.jsonl`, plus subagent files in `*/*/subagents/` | sessions, prompts you typed, tokens and cost per day (subagents add tokens, not sessions) |
+| Codex | `~/.codex/sessions/**/*.jsonl` | sessions, prompts, tokens and cost per day |
+| Cursor | `Cursor/User/workspaceStorage` under `%APPDATA%` (Windows), `~/Library/Application Support` (macOS) or `~/.config` (Linux) | AI requests per workspace, counted as prompts (Cursor stores no tokens) |
+| OpenCode | `~/.local/share/opencode/opencode.db` | sessions, prompts, tokens; its recorded cost when present |
+
+Prompts are counts only: tool results, slash-command echoes, interruptions and hidden meta messages are not counted, and no text reaches the page. Days are local calendar days.
+
+Cost is an estimate from token counts at list prices (`PRICES` in `server.py`, as of November 2026). Claude cache reads, 5-minute and 1-hour cache writes are priced separately. Codex's `input_tokens` includes cached input, so only the rest is priced as fresh input, and its `output_tokens` already includes reasoning, so reasoning is not added again. Tokens from a model with no known price are shown as unpriced and the cost as "≥".
+
+"Waiting work" lists branches not yet merged into the repo's default branch (`origin/HEAD`, else a local `main` or `master`), whichever branch you view.
 
 Git analysis reuses `vision-demo/extract.py` (rules in `vision-demo/RULES.md`).
 

@@ -42,7 +42,9 @@ const dur = d => { if (d == null) return 'unknown'; const m = d * 1440; if (m < 
 const kTok = v => v == null ? 'no record' : v >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : v >= 1e3 ? Math.round(v / 1e3) + 'k' : String(Math.round(v));
 const pct = v => v == null ? 'unknown' : Math.round(v * 100) + '%';
 const plural = (n, w, p) => n + ' ' + (n === 1 ? w : (p || w + 's'));
-const ago = s => { if (!s) return 'never'; const n = Math.round((Date.now() - dt(s).getTime()) / DAY); return n <= 0 ? 'today' : n === 1 ? 'yesterday' : n < 45 ? n + ' days ago' : fmtD(s, {month: 'short', year: 'numeric'}); };
+// Whole calendar days between a date and today on this computer's clock.
+const localToday = () => { const d = new Date(); return iso(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); };
+const ago = s => { if (!s) return 'never'; const n = Math.round((dt(localToday()).getTime() - dt(s).getTime()) / DAY); return n <= 0 ? 'today' : n === 1 ? 'yesterday' : n < 45 ? n + ' days ago' : fmtD(s, {month: 'short', year: 'numeric'}); };
 const list = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : (a[0] || '');
 
 const AGENT = {
@@ -68,6 +70,7 @@ const PACEFLOW_URL = 'https://www.paceflow.io/';
 const S = {
   agents: null, picked: null, scan: null, query: '', showAll: false,
   data: null, branches: null, ref: null, metric: 'work', prov: 'all', sel: null, open: null, loadingId: null,
+  win: store.get('win', 28), pmetric: 'tasks', day: null, anchor: null, showWait: false,
 };
 
 // ------------------------------------------------------------------ router
@@ -196,8 +199,18 @@ async function viewWelcome() {
 }
 
 // ------------------------------------------------------------------ 2. scan
+// A saved choice, or (for a link opened before any choice was made) the agents found here.
+async function ensurePicked() {
+  if (S.picked) return;
+  const saved = store.get('agents', null);
+  if (saved && saved.length) { S.picked = new Set(saved); S.pickedFrom = 'saved'; return; }
+  if (!S.agents) { const r = await api('/api/agents'); S.agents = r.agents; S.git = r.git !== false; }
+  S.picked = new Set(S.agents.filter(a => a.found && !a.soon).map(a => a.id));
+  S.pickedFrom = 'found';
+}
+
 async function viewScan() {
-  if (!S.picked) S.picked = new Set(store.get('agents', []));
+  try { await ensurePicked(); } catch (e) { return mount(errorBox(e)); }
   if (!S.picked.size) return go('#/');
   const agents = [...S.picked];
   const rows = agents.map(a => {
@@ -238,7 +251,7 @@ async function viewScan() {
 
 async function ensureScan() {
   if (S.scan) return S.scan;
-  if (!S.picked) S.picked = new Set(store.get('agents', []));
+  await ensurePicked();
   if (!S.picked.size) { go('#/'); throw new Error('Pick your agents first.'); }
   S.scan = await api('/api/scan', {agents: [...S.picked], folders: store.get('folders', []), reuse: true});
   return S.scan;
@@ -325,7 +338,7 @@ async function viewDashboard(id, ref) {
     const project = S.scan.projects.find(p => p.id === id);
     if (!project) throw new Error('That project isn’t in your list any more. Pick one again.');
     begin(1);
-    if (S.loadingId !== id) { S.branches = await api('/api/branches/' + id); S.loadingId = id; S.sel = null; S.open = null; S.prov = 'all'; }
+    if (S.loadingId !== id) { S.branches = await api('/api/branches/' + id); S.loadingId = id; S.sel = null; S.open = null; S.prov = 'all'; S.day = null; S.anchor = null; S.showWait = false; }
     done(1);
     S.ref = ref || S.branches.suggested;
     begin(2); S.data = await api('/api/analyze', {project: id, ref: S.ref}); done(2);
@@ -358,6 +371,10 @@ function drawDashboard() {
 
   mount(h('div', {class: 'wrap fade-in'}, banner,
     heroSection(D, E),
+    attentionSection(D, E),
+    pulseSection(D, E),
+    h('div', {class: 'sec-head', id: 'changes', style: {marginTop: '48px'}}, h('h2', {}, 'Changes to your AI setup, and what followed'),
+      h('p', {class: 'muted small'}, 'Week by week since ' + fmtD(D.source.first_day, {month: 'short', year: 'numeric'}) + '. Each number is a commit that changed how your agents work; click one to compare the 6 weeks before and after.')),
     E.length ? [chartSection(D, E, W, used), detailSection(D, E)] : emptySection(D),
     recSection(D, E, used),
     h('p', {class: 'foot'}, 'Everything on this page was computed on this computer from the git history of ', h('b', {}, D.project.ref), ' (', D.source.head, ') and the AI history of ',
@@ -602,6 +619,250 @@ function errorBox(e) {
     h('button', {class: 'btn ghost small', type: 'button', onclick: route}, 'Try again')));
 }
 
+// ------------------------------------------------------------------ pulse: how things are changing, day by day
+const WINDOWS = [7, 14, 28, 90];
+const usd = v => v >= 100 ? '$' + Math.round(v).toLocaleString('en-US') : '$' + v.toFixed(2);
+const sumBy = (rows, k) => rows.reduce((s, r) => s + r[k], 0);
+function dayRange(end, n) { const e = dt(end).getTime(); return Array.from({length: n}, (_, i) => iso(e - (n - 1 - i) * DAY)); }
+function dayRow(D, d) {
+  const g = D.days[d] || {}, a = D.daily_ai[d] || {}, by = a.prompts || {};
+  return {d, commits: g.commits || 0, tasks: g.tasks || 0, prompts: Object.values(by).reduce((s, v) => s + v, 0), by,
+    tok: a.tok || 0, cost: a.cost || 0, unpriced: a.unpriced || 0, sessions: a.sessions || 0};
+}
+const active = r => r.commits || r.tasks || r.prompts || r.tok;
+function lastActiveDay(D) {
+  const ds = [...Object.keys(D.days), ...Object.keys(D.daily_ai)].filter(d => d <= D.today).sort();
+  return ds.length ? ds[ds.length - 1] : null;
+}
+function pulse(D) {
+  const n = S.win, end = S.anchor || D.today;
+  const cur = dayRange(end, n).map(d => dayRow(D, d));
+  const prev = dayRange(iso(dt(end).getTime() - n * DAY), n).map(d => dayRow(D, d));
+  return {n, end, cur, prev, partial: end === D.today};
+}
+// Complete days only: today is still going, so it would drag every average down.
+const complete = (P, D) => P.cur.filter(r => r.d !== D.today);
+
+function involvement(D, P) {
+  const days = complete(P, D), on = days.filter(r => r.prompts > 0), off = days.filter(r => r.prompts === 0);
+  const avg = rows => rows.length ? sumBy(rows, 'commits') / rows.length : null;
+  return {on: on.length, off: off.length, aOn: avg(on), aOff: avg(off), enough: on.length >= 3 && off.length >= 3};
+}
+
+function waiting(D) {
+  const today = dt(D.today).getTime();
+  const age = w => Math.round((today - dt(w.last).getTime()) / DAY);
+  const all = D.wip.map(w => ({...w, age: age(w)}));
+  return {moving: all.filter(w => w.age < 5), stuck: all.filter(w => w.age >= 5 && w.age <= 60), old: all.filter(w => w.age > 60), all};
+}
+
+function attentionItems(D, E) {
+  const P = pulse(D), items = [], W = waiting(D), today = dt(D.today).getTime();
+  // 0. you keep working with agents, but nothing reaches the branch
+  const pr = sumBy(P.cur, 'prompts'), landed = sumBy(P.cur, 'commits') + sumBy(P.cur, 'tasks');
+  if (!S.anchor && pr >= 10 && !landed) {
+    const spent = sumBy(P.cur, 'cost'), open = W.moving.length + W.stuck.length;
+    items.push({tone: 'warn', title: 'Nothing reached ' + D.project.ref + ' in the last ' + P.n + ' days',
+      body: 'You sent ' + plural(pr, 'prompt') + ' to agents here' + (spent ? ' (about ' + usd(spent) + ' at list prices)' : '') + ', but no commits landed on ' + D.project.ref + '. ' +
+        (open ? 'The work is waiting in ' + plural(open, 'branch', 'branches') + '. Merging it is what turns it into delivery.' : 'If the work lives on another branch, switch to it at the top of the page.'),
+      act: open ? ['See waiting work', showWaiting] : null});
+  }
+  // 1. work that stopped moving
+  if (W.stuck.length) {
+    const top = W.stuck.slice(0, 3);
+    items.push({tone: 'warn', title: plural(W.stuck.length, 'branch', 'branches') + ' stopped moving before ' + (W.stuck.length > 1 ? 'they were' : 'it was') + ' merged',
+      body: [h('ul', {class: 'mini'}, top.map(w => h('li', {}, h('b', {}, soft(w.ref)), ' · ', w.ahead == null ? 'unmerged work' : plural(w.ahead, 'commit') + ' not merged', ' · last commit ', ago(w.last)))),
+        'Finish, merge or close ' + (W.stuck.length > 1 ? 'them' : 'it') + ', or give the agent the next step. Unmerged work doesn’t count as delivered.'],
+      act: ['See waiting work', showWaiting]});
+  }
+  // 2. agents have gone quiet here
+  const promptDays = Object.keys(D.daily_ai).filter(d => (dayRow(D, d).prompts) > 0 && d <= D.today).sort();
+  const lastPrompt = promptDays[promptDays.length - 1];
+  if (lastPrompt) {
+    const quiet = Math.round((today - dt(lastPrompt).getTime()) / DAY);
+    const landed = Object.keys(D.days).filter(d => d > lastPrompt && d <= D.today);
+    if (quiet >= 3) items.push({tone: quiet >= 7 && W.all.length ? 'warn' : 'info', title: 'No prompts to agents here for ' + quiet + ' days',
+      body: 'You last worked with an agent on this project on ' + fmtD(lastPrompt, {weekday: 'short', day: 'numeric', month: 'short'}) + '. ' +
+        (landed.length ? plural(landed.length, 'day') + ' since then had commits.' : 'Nothing has landed since then.') +
+        (W.all.length ? ' ' + plural(W.all.length, 'branch', 'branches') + ' still ' + (W.all.length > 1 ? 'hold' : 'holds') + ' unmerged work.' : ''),
+      act: ['Show that day', () => { showDay(D, lastPrompt); jump('#pulse'); }]});
+  }
+  // 3. work lands only when you are driving
+  const inv = involvement(D, P);
+  if (inv.enough && inv.aOn >= 1 && inv.aOff <= inv.aOn / 3) items.push({tone: 'info', title: 'Work lands mostly on days you’re driving',
+    body: 'In the last ' + P.n + ' days, ' + inv.aOn.toFixed(1) + ' commits a day landed on the ' + plural(inv.on, 'day') + ' you prompted an agent, and ' + inv.aOff.toFixed(1) +
+      ' on the ' + plural(inv.off, 'day') + ' you didn’t. To keep work moving between your sessions, give agents a queue: the next goals in AGENTS.md or an issue list they can pick from.',
+    act: ['Compare the days', () => { S.pmetric = 'commits'; drawDashboard(); jump('#pulse'); }]});
+  // 4. a day that cost far more than usual
+  const costDays = complete(P, D).filter(r => r.cost > 0), medCost = costDays.length >= 4 ? median(costDays.map(r => r.cost)) : null;
+  const spike = medCost ? costDays.filter(r => r.cost >= Math.max(5, medCost * 2.5)).sort((a, b) => b.cost - a.cost)[0] : null;
+  if (spike) items.push({tone: 'info', title: fmtD(spike.d, {weekday: 'short', day: 'numeric', month: 'short'}) + ' cost about ' + usd(spike.cost) + ', ' + Math.round(spike.cost / medCost) + '× a usual day',
+    body: 'A usual day with AI work here costs about ' + usd(medCost) + ' at list prices. That day you sent ' + plural(spike.prompts, 'prompt') + ', and ' + plural(spike.commits, 'commit') + ' and ' + plural(spike.tasks, 'finished task') + ' landed on ' + D.project.ref + '.',
+    act: ['See that day', () => { S.pmetric = 'cost'; showDay(D, spike.d); jump('#pulse'); }]});
+  // 5. a recent setup change is still being measured: hold the next one
+  const L = E[E.length - 1];
+  if (L) {
+    const since = Math.round((today - dt(L.date).getTime()) / DAY);
+    if (since < D.rules.confound_days) items.push({tone: 'info', title: 'Hold your next AI-setup change until ' + fmtD(iso(dt(L.date).getTime() + (D.rules.confound_days + 1) * DAY), {day: 'numeric', month: 'short'}),
+      body: 'Change #' + E.length + ' (“' + L.subject + '”) landed ' + ago(L.date) + '. Another change within ' + D.rules.confound_days + ' days would mix their effects, and neither could be judged.',
+      act: ['See change #' + E.length, () => { S.sel = E.length - 1; drawDashboard(); jump('#detail'); }]});
+    else if (since <= L.window.days && !judged(L)) {
+      const nv = nextVerdict(D, E), why = nv.l.replace(/^Next verdict: /, '');
+      const title = /^\d/.test(nv.v) ? 'Change #' + E.length + '’s verdict is expected around ' + nv.v
+        : nv.v === 'Waiting' ? 'Change #' + E.length + ' is waiting for finished tasks' : 'Change #' + E.length + ' can’t be judged';
+      const body = /^\d/.test(nv.v) ? 'At your current pace, enough tasks will have finished after it by then. Until then, its effect is unknown.'
+        : nv.v === 'Waiting' ? 'No tasks have finished in the last 6 weeks, so there is nothing to measure it against yet.'
+        : why.charAt(0).toUpperCase() + why.slice(1) + '. Its numbers are still shown, without a verdict.';
+      items.push({tone: 'info', title, body, act: ['See change #' + E.length, () => { S.sel = E.length - 1; drawDashboard(); jump('#detail'); }]});
+    }
+  }
+  return items.sort((a, b) => (a.tone === 'warn' ? 0 : 1) - (b.tone === 'warn' ? 0 : 1)).slice(0, 5);
+}
+// Bring a day into view: keep the period if it already holds the day, else the smallest that does,
+// else the 90 days up to that day.
+function showDay(D, d) {
+  const back = Math.round((dt(D.today).getTime() - dt(d).getTime()) / DAY);
+  S.anchor = null;
+  if (back >= S.win) { const w = WINDOWS.find(x => x > back); if (w) S.win = w; else { S.win = 90; S.anchor = d; } }
+  S.day = d;
+  drawDashboard();
+}
+function showWaiting() { S.showWait = true; drawDashboard(); jump('#waiting'); }
+function median(a) { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
+function jump(sel) { requestAnimationFrame(() => { const el = $(sel); el && el.scrollIntoView({behavior: 'smooth', block: 'start'}); }); }
+
+function attentionSection(D, E) {
+  const items = attentionItems(D, E);
+  return h('section', {class: 'attn', id: 'attention', 'aria-labelledby': 'attn-title'},
+    h('div', {class: 'sec-head'}, h('h2', {id: 'attn-title'}, 'What needs you'),
+      h('p', {class: 'muted small'}, 'Worked out from this project’s git history and your agents’ history on this computer. Updated every time you open it.')),
+    items.length ? h('div', {class: 'attn-list'}, items.map(it => h('article', {class: 'attn-item ' + it.tone},
+      h('span', {class: 'attn-dot', 'aria-hidden': 'true'}),
+      h('div', {class: 'attn-body'}, h('h3', {}, it.title), h('div', {class: 'attn-text'}, it.body)),
+      it.act ? h('button', {class: 'btn ghost small', type: 'button', onclick: it.act[1]}, it.act[0]) : null)))
+      : h('div', {class: 'attn-item good'}, h('span', {class: 'attn-dot', 'aria-hidden': 'true'}),
+        h('div', {class: 'attn-body'}, h('h3', {}, 'Nothing needs you right now'), h('div', {class: 'attn-text'}, 'No stuck branches, no unusual costs, and no setup change waiting to be judged.'))));
+}
+
+function deltaChip(cur, prev, upIsGood, n) {
+  if (!prev && !cur) return h('span', {class: 'delta flat'}, 'none in the previous ' + n + ' days either');
+  if (!prev) return h('span', {class: 'delta flat'}, 'none in the previous ' + n + ' days');
+  const ch = (cur - prev) / prev, up = ch > 0, tone = Math.abs(ch) < 0.1 ? 'flat' : (up === upIsGood ? 'up' : upIsGood == null ? 'flat' : 'down');
+  return h('span', {class: 'delta ' + tone}, (Math.abs(ch) < 0.01 ? '±0%' : (up ? '▲ ' : '▼ ') + Math.round(Math.abs(ch) * 100) + '%') + ' vs previous ' + n + ' days');
+}
+function spark(vals, color) {
+  const m = Math.max(...vals, 0);
+  return h('div', {class: 'spark', 'aria-hidden': 'true'}, vals.map(v => h('i', {style: {height: m ? Math.max(v ? 8 : 0, v / m * 100) + '%' : '0', background: color}})));
+}
+
+const PMETRIC = {
+  tasks: {l: 'Tasks finished', c: '#101318', f: r => r.tasks, fmt: v => plural(v, 'task')},
+  commits: {l: 'Commits', c: '#3a404a', f: r => r.commits, fmt: v => plural(v, 'commit')},
+  prompts: {l: 'Your prompts', c: 'var(--accent)', f: r => r.prompts, fmt: v => plural(v, 'prompt')},
+  cost: {l: 'AI cost', c: 'var(--claude)', f: r => r.cost, fmt: v => usd(v)},
+  tok: {l: 'AI tokens', c: '#0e9384', f: r => r.tok, fmt: v => kTok(v) + ' tokens'},
+};
+
+function pulseSection(D, E) {
+  const P = pulse(D), cur = P.cur, prev = P.prev, n = P.n;
+  const lastAct = lastActiveDay(D), empty = !cur.some(active);
+  if (S.day && !cur.some(r => r.d === S.day)) S.day = null;
+  if (!S.day) { const a = [...cur].reverse().find(active); S.day = a ? a.d : cur[cur.length - 1].d; }
+  const unpriced = sumBy(cur, 'unpriced'), tokAll = sumBy(cur, 'tok'), cost = sumBy(cur, 'cost');
+  const W = waiting(D), inv = involvement(D, P);
+  const tasks = sumBy(cur, 'tasks');
+  const tile = (label, value, sub, chip, sp) => h('div', {class: 'ptile'}, h('div', {class: 'pl'}, label), h('div', {class: 'pv num'}, value), chip, sp, sub ? h('div', {class: 'ps'}, sub) : null);
+  const workedDays = cur.filter(r => r.prompts > 0).length, workedPrev = prev.filter(r => r.prompts > 0).length;
+  const tiles = h('div', {class: 'ptiles'},
+    tile('Tasks finished', String(tasks), 'Merged pull requests and branches', deltaChip(tasks, sumBy(prev, 'tasks'), true, n), spark(cur.map(r => r.tasks), '#101318')),
+    tile('Commits landed', String(sumBy(cur, 'commits')), 'On ' + D.project.ref, deltaChip(sumBy(cur, 'commits'), sumBy(prev, 'commits'), true, n), spark(cur.map(r => r.commits), '#3a404a')),
+    tile('Your prompts', String(sumBy(cur, 'prompts')), 'On ' + workedDays + ' of ' + n + ' days', deltaChip(sumBy(cur, 'prompts'), sumBy(prev, 'prompts'), null, n), spark(cur.map(r => r.prompts), 'var(--accent)')),
+    tile('AI cost', (unpriced ? '≥' : '') + usd(cost), (tasks ? '≈' + usd(cost / tasks) + ' per finished task. ' : '') + 'At list prices' + (unpriced ? '; ' + pct(unpriced / tokAll) + ' of tokens unpriced' : ''),
+      deltaChip(cost, sumBy(prev, 'cost'), false, n), spark(cur.map(r => r.cost), 'var(--claude)')),
+    tile('Waiting work', String(W.stuck.length + W.moving.length), ['Branches not merged into ' + D.wip_base + ': ' + W.moving.length + ' moving, ' + W.stuck.length + ' stopped 5+ days' + (W.old.length ? ', and ' + W.old.length + ' older than 60 days' : '') + '. ',
+      W.all.length ? h('button', {class: 'btn link no-print', type: 'button', style: {fontSize: '12px'}, onclick: () => { if (S.showWait) { S.showWait = false; drawDashboard(); } else showWaiting(); }}, S.showWait ? 'Hide the list' : 'Show the list') : null], null, null));
+
+  // daily chart
+  const M = PMETRIC[S.pmetric] || PMETRIC.tasks, vals = cur.map(M.f), max = Math.max(...vals, 0);
+  const top = S.pmetric === 'cost' ? Math.max(1, Math.ceil(max)) : Math.max(1, max);
+  const evIn = E.map((e, i) => [e, i]).filter(([e]) => e.date >= cur[0].d && e.date <= cur[cur.length - 1].d);
+  const label = r => fmtD(r.d, {weekday: 'short', day: 'numeric', month: 'short'}) + (r.d === D.today ? ' (today, so far)' : '') + ': ' + M.fmt(M.f(r)) + ', ' + plural(r.prompts, 'prompt') + ' from you';
+  const every = n <= 14 ? 1 : n <= 28 ? 7 : 14;
+  const bars = h('div', {class: 'dplot', role: 'group', 'aria-label': M.l + ' per day. Choose a day for its details.'},
+    cur.map((r, i) => { const v = M.f(r), on = r.d === S.day, ev = evIn.filter(([e]) => e.date === r.d);
+      return h('button', {class: 'dbar' + (on ? ' on' : '') + (r.d === D.today ? ' today' : ''), type: 'button', 'aria-pressed': String(on), 'aria-label': label(r), title: label(r),
+        onclick: () => { S.day = r.d; drawDashboard(); requestAnimationFrame(() => { const b = $('.dbar.on'); b && b.focus({preventScroll: true}); }); }},
+        ev.length ? h('span', {class: 'dflag'}, ev.map(([, j]) => String(j + 1)).join(',')) : null,
+        h('span', {class: 'dfill', style: {height: (v / top * 100).toFixed(2) + '%', background: M.c}}),
+        h('span', {class: 'dyou' + (r.prompts ? ' y' : '')}),
+        i % every === 0 || i === cur.length - 1 ? h('span', {class: 'dlab'}, fmtD(r.d, {day: 'numeric', month: 'short'})) : null); }));
+  const chart = h('div', {class: 'dchart'},
+    h('div', {class: 'dscale', 'aria-hidden': 'true'}, h('span', {}, M.fmt(top).replace(/ \w+$/, '')), h('span', {}, '0')), bars);
+
+  // the chosen day
+  const r = dayRow(D, S.day), done = D.tasks.filter(t => t.end === S.day), evDay = E.map((e, i) => [e, i]).filter(([e]) => e.date === S.day);
+  const day = h('aside', {class: 'dday', 'aria-live': 'polite'},
+    h('div', {class: 'tiny muted', style: {fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase'}}, S.day === D.today ? 'Today, so far' : 'Day detail'),
+    h('h3', {}, fmtD(S.day, {weekday: 'long', day: 'numeric', month: 'long'})),
+    h('dl', {class: 'dstats'},
+      h('div', {}, h('dt', {}, 'Tasks finished'), h('dd', {class: 'num'}, String(r.tasks))),
+      h('div', {}, h('dt', {}, 'Commits'), h('dd', {class: 'num'}, String(r.commits))),
+      h('div', {}, h('dt', {}, 'Your prompts'), h('dd', {class: 'num'}, String(r.prompts))),
+      h('div', {}, h('dt', {}, 'Agent sessions'), h('dd', {class: 'num'}, String(r.sessions))),
+      h('div', {}, h('dt', {}, 'AI cost'), h('dd', {class: 'num'}, r.cost || r.unpriced ? (r.unpriced ? '≥' : '') + usd(r.cost) : '$0')),
+      h('div', {}, h('dt', {}, 'AI tokens'), h('dd', {class: 'num'}, r.tok ? kTok(r.tok) : '0'))),
+    Object.keys(r.by).length > 1 ? h('p', {class: 'tiny muted', style: {margin: '0 0 10px'}}, 'Prompts by agent: ' + Object.entries(r.by).map(([a, v]) => AGENT[a].name + ' ' + v).join(', ') + '.') : null,
+    evDay.map(([e, j]) => h('button', {class: 'dchange', type: 'button', onclick: () => { S.sel = j; drawDashboard(); jump('#detail'); }}, h('span', {class: 'n'}, String(j + 1)), h('span', {}, 'AI-setup change: ', soft(e.subject)))),
+    done.length ? [h('h4', {}, 'Finished that day'), h('ul', {class: 'mini'}, done.map(t => h('li', {}, h('b', {}, t.id), ' ', h('span', {class: 'muted'}, soft(t.title)))))]
+      : h('p', {class: 'small muted', style: {margin: 0}}, active(r) ? 'No tasks finished that day.' : 'Nothing happened on this project that day.'));
+
+  const inv2 = !sumBy(complete(P, D), 'commits') ? h('p', {class: 'small muted', style: {margin: 0}}, 'No commits landed on ' + D.project.ref + ' in this period, so there is nothing to compare yet.')
+    : inv.enough ? h('div', {class: 'inv'},
+    h('div', {}, h('div', {class: 'iv num'}, inv.aOn.toFixed(1)), h('div', {class: 'il'}, 'commits a day on the ' + plural(inv.on, 'day') + ' you prompted an agent')),
+    h('div', {}, h('div', {class: 'iv num muted'}, inv.aOff.toFixed(1)), h('div', {class: 'il'}, 'on the ' + plural(inv.off, 'day') + ' you didn’t')),
+    h('p', {class: 'tiny muted'}, 'Complete days only. This shows that the two go together, not that one causes the other: you may simply prompt on the days you have time to work.'))
+    : h('p', {class: 'small muted', style: {margin: 0}}, 'Comparing days with and without your prompts needs at least 3 of each in this period; there ' + (inv.on === 1 ? 'is ' : 'are ') + inv.on + ' and ' + inv.off + '.');
+
+  const waitList = S.showWait && W.all.length ? h('div', {class: 'waiting', id: 'waiting'},
+    h('h3', {}, 'Work not yet merged into ' + D.wip_base),
+    h('div', {class: 'table-scroll'}, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Branch'), h('th', {}, 'Not merged'), h('th', {}, 'Last commit'), h('th', {}, 'State'))),
+      h('tbody', {}, W.all.map(w => h('tr', {}, h('td', {}, h('b', {style: {fontWeight: 600}}, soft(w.ref)), h('div', {class: 'tiny muted'}, soft(w.subject))),
+        h('td', {class: 'num'}, w.ahead == null ? '—' : plural(w.ahead, 'commit')), h('td', {}, ago(w.last)),
+        h('td', {}, h('span', {class: 'vchip ' + (w.age < 5 ? 'v-good' : w.age <= 60 ? 'v-conf' : 'v-thin')}, w.age < 5 ? 'Moving' : w.age <= 60 ? 'Stopped' : 'Old')))))))) : null;
+
+  return h('section', {class: 'card pad pulse', id: 'pulse', 'aria-labelledby': 'pulse-title'},
+    h('div', {class: 'controls'},
+      h('div', {}, h('h2', {id: 'pulse-title'}, 'How it’s going'),
+        h('p', {class: 'small muted', style: {margin: '4px 0 0'}}, (S.anchor ? 'The ' + n + ' days up to ' + fmtD(P.end) : 'The last ' + n + ' days') + ', compared with the ' + n + ' days before.')),
+      h('div', {class: 'row'},
+        h('div', {class: 'seg', role: 'group', 'aria-label': 'Period'}, WINDOWS.map(w => h('button', {type: 'button', 'aria-pressed': String(S.win === w),
+          onclick: () => { S.win = w; store.set('win', w); drawDashboard(); }}, w + ' days'))),
+        h('button', {class: 'btn ghost small no-print', type: 'button', onclick: printReport}, 'Save as PDF'))),
+    empty && lastAct ? h('div', {class: 'banner'}, h('span', {}, 'Nothing happened on this project in ' + (S.anchor ? 'these' : 'the last') + ' ' + n + ' days. The last activity was ' + fmtD(lastAct) + '.'),
+      S.anchor ? null : h('button', {class: 'btn dark small', type: 'button', onclick: () => { S.anchor = lastAct; S.day = null; drawDashboard(); }}, 'Show the ' + n + ' days up to then')) : null,
+    S.anchor ? h('p', {class: 'small'}, h('button', {class: 'btn link', type: 'button', onclick: () => { S.anchor = null; S.day = null; drawDashboard(); }}, '← Back to today')) : null,
+    tiles,
+    h('div', {class: 'pgrid'},
+      h('div', {style: {minWidth: 0}},
+        h('div', {class: 'seg', role: 'tablist', 'aria-label': 'What the daily chart shows', style: {marginBottom: '14px'}}, Object.entries(PMETRIC).map(([k, m]) =>
+          h('button', {role: 'tab', type: 'button', 'aria-selected': String(S.pmetric === k), onclick: () => { S.pmetric = k; drawDashboard(); }}, m.l))),
+        chart,
+        h('div', {class: 'legend', style: {marginTop: '14px'}}, h('span', {}, h('i', {style: {background: M.c}}), M.l + ' per day'),
+          h('span', {}, h('i', {class: 'yk'}), 'A day you prompted an agent'),
+          evIn.length ? h('span', {}, h('i', {class: 'fk'}), 'Numbered: a change to your AI setup') : null),
+        S.pmetric === 'cost' ? h('p', {class: 'tiny muted', style: {margin: '8px 0 0'}}, 'Estimated from token counts at list prices as of ' + D.prices.as_of + '. Your plan or subscription may bill differently. Cursor records no tokens, so it has no cost here.') : null,
+        h('h3', {class: 'sub-h'}, 'Does work land without you?'), inv2),
+      day),
+    waitList);
+}
+
+function printReport() {
+  const t = document.title;
+  document.title = 'VCA · ' + S.data.project.name + ' · ' + S.data.today;
+  addEventListener('afterprint', () => { document.title = t; }, {once: true});
+  window.print();
+}
+
 // ------------------------------------------------------------------ guide
 function openGuide() {
   const where = location.hash.startsWith('#/p/') ? 4 : location.hash.startsWith('#/projects') ? 3 : location.hash.startsWith('#/scan') ? 2 : 1;
@@ -619,7 +880,11 @@ function openGuide() {
       h('dt', {}, 'Task'), h('dd', {}, 'A merged pull request or branch. Its time runs from the first commit to the merge.'),
       h('dt', {}, 'Before and after'), h('dd', {}, 'The 6 weeks either side of a change. The shaded areas on the chart.'),
       h('dt', {}, 'Fix share'), h('dd', {}, 'How much of the work was fixing problems rather than building.'),
-      h('dt', {}, 'AI activity'), h('dd', {}, 'Output tokens your agents produced on this project each week.')),
+      h('dt', {}, 'AI activity'), h('dd', {}, 'Output tokens your agents produced on this project each week.'),
+      h('dt', {}, 'What needs you'), h('dd', {}, 'Things to act on, worked out from your data: branches that stopped moving, days without prompts, unusual costs, and setup changes still being measured.'),
+      h('dt', {}, 'Your prompts'), h('dd', {}, 'Messages you typed to an agent on this project, counted per day. The text is never read into the page. Cursor counts each AI request.'),
+      h('dt', {}, 'AI cost'), h('dd', {}, 'Estimated from token counts at list prices. Your plan or subscription may bill differently. “≥” means some tokens came from models without a known price.'),
+      h('dt', {}, 'Waiting work'), h('dd', {}, 'Branches with commits that haven’t been merged into the branch you’re viewing. “Stopped” means no commit for 5 days or more.')),
     h('h3', {}, 'Why “too early to tell”?'),
     h('p', {}, 'VCA only gives a verdict when there are at least 5 finished tasks on each side and no other change within 14 days. Otherwise it says so, rather than crediting the wrong change.'),
     h('h3', {}, 'Your privacy'),
@@ -635,6 +900,8 @@ $('#guide').addEventListener('click', e => { if (e.target.closest('[data-close]'
 // ------------------------------------------------------------------ tour
 const TOUR = [
   ['#answer', 'The answer, first', 'This is VCA’s honest answer for this project, and when you can expect the next verdict.'],
+  ['#attention', 'What needs you', 'What to act on next, worked out from your data: stuck work, quiet days, unusual costs, and changes still being measured.'],
+  ['#pulse', 'How it’s going', 'The last weeks day by day, compared with the weeks before. Pick a period, switch what the chart shows, and click a day for its details.'],
   ['#chart-card', 'Your project, week by week', 'Each bar is a week of work. Switch what it shows with the tabs: work, tasks, time, fixes or AI activity.'],
   ['.flag[aria-pressed="true"]', 'Each number is a change', 'Every time someone edited your AI setup, a numbered flag appears. Click one to compare 6 weeks before and after.'],
   ['#detail', 'What happened after it', 'The verdict, the reason for it, and the numbers behind it. Click a task to see its evidence.'],

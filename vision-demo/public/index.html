@@ -172,7 +172,7 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
     <div>
       <span class="eyebrow">Free · open source · runs on your computer</span>
       <h1>Did your AI setup changes help you ship faster?</h1>
-      <p class="lead">Every time you edit AGENTS.md, CLAUDE.md, a skill or a rule, VCA shows what happened to your delivery in the six weeks after. When it’s too early to tell, it says so.</p>
+      <p class="lead">See what happened to your delivery after each change to AGENTS.md, CLAUDE.md, a skill or a rule, and how your project is going day by day: what landed, what it cost, and what’s stuck.</p>
       <div class="cta">
         <a class="btn primary" href="#install">Get VCA, free →</a>
         <a class="btn ghost" href="#how">See how it works</a>
@@ -309,7 +309,7 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
         <li><h3>Pick your agents</h3><p>VCA ticks the ones whose history it finds on this computer.</p></li>
         <li><h3>Find projects</h3><p>It lists every folder your agents worked in, grouped by git repository.</p></li>
         <li><h3>Choose a project</h3><p>Any repo with git history. Not listed? Add its folder.</p></li>
-        <li><h3>Explore</h3><p>Each change to your AI setup is a numbered flag. Click one to compare six weeks before and after.</p></li>
+        <li><h3>Explore</h3><p>Start with what needs you, then the last 7, 14, 28 or 90 days day by day. Each change to your AI setup is a numbered flag; click one to compare six weeks before and after. Save it all as a PDF.</p></li>
       </ol>
     </div>
   </section>
@@ -320,7 +320,8 @@ footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
       <h2 id="faq-title">Good to know</h2>
       <div class="faq">
         <details><summary>Why isn’t this just a website?</summary><p>Browsers don’t let websites read files on your computer, and that’s where your agents keep their history. Running VCA yourself means it can read that history without you uploading anything.</p></details>
-        <details><summary>What does VCA actually read?</summary><p>Session dates and token counts from your agents’ history, and commit history from git. The page only ever receives numbers: dates, counts and tokens. Prompts, replies and code are never shown or sent anywhere.</p></details>
+        <details><summary>What does VCA actually read?</summary><p>Session dates, token counts and how many prompts you sent each day from your agents’ history, and commit and branch history from git. The page only ever receives numbers: dates, counts and tokens. Prompts, replies and code are never shown or sent anywhere.</p></details>
+        <details><summary>How is the AI cost worked out?</summary><p>From the token counts your agents record, at each model’s list price. It’s an estimate: a subscription or plan may bill you differently. Cursor doesn’t record tokens, so it has no cost in VCA.</p></details>
         <details><summary>How does it decide whether a change helped?</summary><p>It compares the six weeks before and after each change: tasks finished, time per task, share of fixes and commits landed. It only gives a verdict with at least five finished tasks on each side and no other change within 14 days. Otherwise it tells you it’s too early.</p></details>
         <details><summary>Does it work for my whole team?</summary><p>VCA sees one computer: your sessions and your git history. Commits from teammates count, but their AI sessions don’t, because those are on their computers.</p></details>
         <details><summary>Why does Windows warn me about VCA.exe?</summary><p>Windows warns about any new program it hasn’t seen many people run, unless the maker has paid for a signing certificate. VCA doesn’t have one yet. Click More info, then Run anyway. VCA only reads files on your computer and serves the page to your own browser; nothing is uploaded.</p></details>

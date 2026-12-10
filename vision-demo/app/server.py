@@ -59,17 +59,97 @@ def agent_paths() -> dict:
 
 
 def day_of(ts) -> str | None:
-    """ISO date (UTC) from an ISO string or epoch milliseconds."""
+    """Local calendar date (this computer's time zone) from an ISO string or epoch milliseconds.
+
+    Local, not UTC, so "a day" on the page is the day the person lived, as it is for git commits."""
     try:
         if isinstance(ts, (int, float)):
-            return datetime.fromtimestamp(ts / 1000, timezone.utc).date().isoformat()
-        return ts[:10] if isinstance(ts, str) and len(ts) >= 10 else None
+            return datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone().date().isoformat()
+        if not isinstance(ts, str) or len(ts) < 10:
+            return None
+        if len(ts) == 10:
+            return ts
+        d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        return (d.astimezone() if d.tzinfo else d).date().isoformat()
     except (OverflowError, OSError, ValueError):
+        return ts[:10] if isinstance(ts, str) and len(ts) >= 10 else None
+
+
+# ----------------------------------------------------------------- prices
+# US dollars per million tokens: (input, cache read, cache write 5 min, cache write 1 h, output).
+# Claude: Anthropic list prices (November 2026); cache writes are 1.25x input for 5 minutes and
+# 2x for 1 hour. OpenAI: the prices in VCA's own table (crates/vca/src/cost/pricing.rs).
+# Checked in order, so a longer name must come before any name it contains.
+PRICED_AS_OF = "November 2026"
+PRICES = [
+    ("claude-fable-5-2", (8.0, 0.20, 10.0, 16.0, 40.0)),
+    ("claude-mythos-5-2", (8.0, 0.20, 10.0, 16.0, 40.0)),
+    ("claude-fable-5-1", (10.0, 0.25, 12.5, 20.0, 50.0)),
+    ("claude-opus-5-5", (4.0, 0.20, 5.0, 8.0, 20.0)),
+    ("claude-opus-5", (5.0, 0.50, 6.25, 10.0, 25.0)),
+    ("claude-sonnet-5-5", (2.0, 0.10, 2.5, 4.0, 10.0)),
+    ("claude-sonnet-5", (2.0, 0.20, 2.5, 4.0, 10.0)),
+    ("claude-haiku-5-5", (0.10, 0.01, 0.125, 0.20, 0.50)),
+    ("claude-opus-4-8", (5.0, 0.50, 6.25, 10.0, 25.0)),
+    ("claude-opus-4-7", (5.0, 0.50, 6.25, 10.0, 25.0)),
+    ("claude-opus-4-6", (5.0, 0.50, 6.25, 10.0, 25.0)),
+    ("claude-opus-4-5", (5.0, 0.50, 6.25, 10.0, 25.0)),
+    ("claude-opus-4", (15.0, 1.50, 18.75, 30.0, 75.0)),
+    ("claude-sonnet-4", (3.0, 0.30, 3.75, 6.0, 15.0)),
+    ("claude-haiku-4-5", (1.0, 0.10, 1.25, 2.0, 5.0)),
+    ("gpt-5.5", (5.0, 0.50, 5.0, 5.0, 30.0)),
+    ("gpt-5.4-mini", (0.75, 0.075, 0.75, 0.75, 4.5)),
+    ("gpt-5", (2.5, 0.25, 2.5, 2.5, 15.0)),
+]
+
+
+def price_for(model: str | None):
+    m = (model or "").strip().lower()
+    for prefix in ("codex/", "openai/", "claude/", "anthropic/"):
+        if m.startswith(prefix):
+            m = m[len(prefix):]
+    return next((p for key, p in PRICES if key in m), None)
+
+
+def cost_usd(model, fresh=0, read=0, write5=0, write1h=0, out=0) -> float | None:
+    """Estimated cost of one request at list prices, or None when the model has no known price."""
+    p = price_for(model)
+    if p is None:
         return None
+    return (fresh * p[0] + read * p[1] + write5 * p[2] + write1h * p[3] + out * p[4]) / 1e6
+
+
+class Day:
+    """Per-day numbers for one session. Only counts and token numbers, never text."""
+
+    def __init__(self):
+        self.out = defaultdict(int)        # output tokens (the existing weekly AI chart)
+        self.tok = defaultdict(int)        # every token: input, cache and output
+        self.prompts = defaultdict(int)    # messages you typed to the agent
+        self.cost = defaultdict(float)     # estimated US dollars, priced models only
+        self.unpriced = defaultdict(int)   # tokens from models without a known price
+
+    def usage(self, day, model, fresh=0, read=0, write5=0, write1h=0, out=0):
+        if not day:
+            return
+        total = fresh + read + write5 + write1h + out
+        self.out[day] += out
+        self.tok[day] += total
+        c = cost_usd(model, fresh, read, write5, write1h, out)
+        if c is None:
+            self.unpriced[day] += total
+        else:
+            self.cost[day] += c
+
+    def fields(self) -> dict:
+        return {"days": dict(self.out), "out": sum(self.out.values()), "tok": dict(self.tok),
+                "prompts": dict(self.prompts), "cost": {d: round(v, 4) for d, v in self.cost.items()},
+                "unpriced": dict(self.unpriced)}
 
 
 # ----------------------------------------------------------------- session readers
-# Each reader returns sessions: {agent, id, cwd, start, end, out, days: {date: output tokens}}
+# Each reader returns sessions: {agent, id, cwd, start, end, out, days: {date: output tokens},
+# tok, prompts, cost, unpriced: {date: number}}
 
 _file_cache: dict = {}
 
@@ -85,12 +165,31 @@ def _cached(path: Path, fn):
     return _file_cache[key]
 
 
+def _claude_prompt(d: dict) -> bool:
+    """A message the person typed: not a tool result, command echo, interruption or summary."""
+    if d.get("isMeta") or d.get("isSidechain") or d.get("isCompactSummary") or "toolUseResult" in d:
+        return False
+    content = (d.get("message") or {}).get("content")
+    if isinstance(content, list):
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return False
+        texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        content = texts[0] if texts else ""
+    if not isinstance(content, str) or not content.strip():
+        return False
+    s = content.lstrip()
+    return not (s.startswith("<") or s.startswith("[Request interrupted") or s.startswith("Caveat:"))
+
+
 def _read_claude_file(path: Path):
     cwd, first, last, sid = None, None, None, path.stem
     per_msg: dict = {}
+    day = Day()
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
-            if '"cwd"' not in line or (cwd and '"output_tokens"' not in line):
+            if cwd and '"output_tokens"' not in line and ('"user"' not in line or '"tool_use_id"' in line):
+                continue  # only usage lines and typed prompts matter; tool results can be huge
+            if '"cwd"' not in line:
                 continue
             try:
                 d = json.loads(line)
@@ -101,20 +200,25 @@ def _read_claude_file(path: Path):
             if ts:
                 first = first or ts
                 last = ts
-            if d.get("type") == "assistant":
+            if d.get("type") == "user" and ts and _claude_prompt(d):
+                day.prompts[day_of(ts)] += 1
+            elif d.get("type") == "assistant":
                 msg = d.get("message") or {}
                 usage = msg.get("usage") or d.get("usage") or {}
                 mid = msg.get("id") or d.get("uuid")
                 out = int(usage.get("output_tokens") or 0)
-                if mid and ts and out >= per_msg.get(mid, (0, ""))[0]:
-                    per_msg[mid] = (out, day_of(ts))
+                # A streamed message is written several times; keep its final (largest) usage.
+                if mid and ts and out >= per_msg.get(mid, (0,))[0]:
+                    per_msg[mid] = (out, day_of(ts), msg.get("model"), usage)
     if not cwd or not first:
         return None
-    days: dict = defaultdict(int)
-    for out, d in per_msg.values():
-        days[d] += out
-    return {"agent": "claude", "id": sid, "cwd": cwd, "start": day_of(first), "end": day_of(last),
-            "out": sum(days.values()), "days": dict(days)}
+    for out, d, model, u in per_msg.values():
+        cc = u.get("cache_creation") or {}
+        w1h = int(cc.get("ephemeral_1h_input_tokens") or 0)
+        w5 = int(u.get("cache_creation_input_tokens") or 0) - w1h
+        day.usage(d, model, fresh=int(u.get("input_tokens") or 0), read=int(u.get("cache_read_input_tokens") or 0),
+                  write5=max(w5, 0), write1h=w1h, out=out)
+    return {"agent": "claude", "id": sid, "cwd": cwd, "start": day_of(first), "end": day_of(last), **day.fields()}
 
 
 def read_claude() -> list:
@@ -124,15 +228,21 @@ def read_claude() -> list:
         s = _cached(f, _read_claude_file)
         if s:
             out.append(s)
+    # Subagents write their own files. Their tokens are real spend, but they aren't sessions you ran.
+    for f in root.glob("*/*/subagents/*.jsonl"):
+        s = _cached(f, _read_claude_file)
+        if s:
+            out.append({**s, "subagent": True})
     return out
 
 
 def _read_codex_file(path: Path):
-    cwd, first, last = None, None, None
-    days: dict = defaultdict(int)
+    cwd, first, last, model = None, None, None, None
+    day = Day()
     with open(path, encoding="utf-8", errors="replace") as fh:
         for i, line in enumerate(fh):
-            if i and '"token_count"' not in line and '"session_meta"' not in line:
+            if i and '"token_count"' not in line and '"session_meta"' not in line \
+                    and '"turn_context"' not in line and '"user_message"' not in line:
                 continue
             try:
                 d = json.loads(line)
@@ -143,16 +253,22 @@ def _read_codex_file(path: Path):
             if d.get("type") == "session_meta":
                 cwd = p.get("cwd")
                 first = p.get("timestamp") or ts
-            if p.get("type") == "token_count":
+            elif d.get("type") == "turn_context":
+                model = p.get("model") or model
+            elif p.get("type") == "user_message" and ts:
+                day.prompts[day_of(ts)] += 1
+            elif p.get("type") == "token_count":
                 last = ts or last
-                info = p.get("info") or {}
-                out = int((info.get("last_token_usage") or {}).get("output_tokens") or 0)
-                if out and ts:
-                    days[day_of(ts)] += out
+                u = (p.get("info") or {}).get("last_token_usage") or {}
+                if u and ts:
+                    # Codex input includes the cached part, and output already includes reasoning.
+                    inp, cached = int(u.get("input_tokens") or 0), int(u.get("cached_input_tokens") or 0)
+                    day.usage(day_of(ts), model, fresh=max(inp - cached, 0), read=cached,
+                              out=int(u.get("output_tokens") or 0))
     if not cwd or not first:
         return None
     return {"agent": "codex", "id": path.stem, "cwd": cwd, "start": day_of(first),
-            "end": day_of(last or first), "out": sum(days.values()), "days": dict(days)}
+            "end": day_of(last or first), **day.fields()}
 
 
 def read_codex() -> list:
@@ -161,7 +277,9 @@ def read_codex() -> list:
 
 
 def read_cursor() -> list:
-    """Cursor keeps AI requests per workspace; it does not record token counts."""
+    """Cursor keeps AI requests per workspace; it does not record token counts.
+
+    Each request is one you started, so requests count as your prompts."""
     out = []
     for ws in agent_paths()["cursor"].glob("*/workspace.json"):
         try:
@@ -189,7 +307,7 @@ def read_cursor() -> list:
             continue
         out.append({"agent": "cursor", "id": ws.parent.name, "cwd": str(Path(path)),
                     "start": min(days), "end": max(days), "out": 0, "requests": sum(days.values()),
-                    "days": {}})
+                    "days": {}, "tok": {}, "prompts": dict(days), "cost": {}, "unpriced": {}})
     return out
 
 
@@ -201,21 +319,40 @@ def read_opencode() -> list:
     try:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         sessions = con.execute("select id, directory, time_created, time_updated from session").fetchall()
-        tok = defaultdict(lambda: defaultdict(int))
+        per = defaultdict(Day)
         for sid, created, data in con.execute("select session_id, time_created, data from message"):
             try:
-                o = int(((json.loads(data).get("tokens") or {}).get("output")) or 0)
-            except (ValueError, TypeError, AttributeError):
-                o = 0
-            if o:
-                tok[sid][day_of(created)] += o
+                m = json.loads(data)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(m, dict):
+                continue
+            d = day_of(created)
+            if m.get("role") == "user":
+                per[sid].prompts[d] += 1
+                continue
+            t = m.get("tokens") or {}
+            if not isinstance(t, dict):
+                continue
+            cache = t.get("cache") or {}
+            fresh, o = int(t.get("input") or 0), int(t.get("output") or 0) + int(t.get("reasoning") or 0)
+            read, write = int(cache.get("read") or 0), int(cache.get("write") or 0)
+            if not (fresh or o or read or write):
+                continue
+            recorded = m.get("cost")
+            if isinstance(recorded, (int, float)) and recorded > 0:  # OpenCode's own figure wins
+                day = per[sid]
+                day.out[d] += o
+                day.tok[d] += fresh + o + read + write
+                day.cost[d] += float(recorded)
+            else:
+                per[sid].usage(d, m.get("modelID"), fresh=fresh, read=read, write5=write, out=o)
         con.close()
     except sqlite3.Error:
         return []
     for sid, directory, created, updated in sessions:
-        days = dict(tok.get(sid, {}))
         out.append({"agent": "opencode", "id": sid, "cwd": directory, "start": day_of(created),
-                    "end": day_of(updated), "out": sum(days.values()), "days": days})
+                    "end": day_of(updated), **per[sid].fields()})
     return out
 
 
@@ -280,7 +417,8 @@ def scan(agents: list[str], folders: list[str] = ()) -> dict:
             got = READERS[a]()
         except Exception as exc:  # a broken history file must not break the page
             got, per_agent[a] = [], {"error": str(exc)}
-        per_agent.setdefault(a, {}).update({"sessions": len(got), "ms": int((time.time() - t) * 1000)})
+        per_agent.setdefault(a, {}).update({"sessions": sum(1 for g in got if not g.get("subagent")),
+                                            "ms": int((time.time() - t) * 1000)})
         sessions += got
     projects: dict = {}
     for s in sessions:
@@ -290,7 +428,7 @@ def scan(agents: list[str], folders: list[str] = ()) -> dict:
             "id": pid(root), "path": root, "name": Path(root).name or root, "git": is_git,
             "exists": os.path.isdir(root), "agents": {}, "last": None, "first": None})
         ag = p["agents"].setdefault(s["agent"], {"sessions": 0, "out": 0, "requests": 0})
-        ag["sessions"] += 1
+        ag["sessions"] += 0 if s.get("subagent") else 1
         ag["out"] += s["out"]
         ag["requests"] += s.get("requests", 0)
         p["last"] = max(filter(None, [p["last"], s["end"]]))
@@ -403,13 +541,83 @@ def analyze(project: dict, ref: str) -> dict:
     data["ai"] = {
         "weekly": ai,
         "first_day": first_ai,
-        "sessions": {a: sum(1 for s in sessions_in if s["agent"] == a) for a in READERS},
+        "sessions": {a: sum(1 for s in sessions_in if s["agent"] == a and not s.get("subagent")) for a in READERS},
         "cursor_requests": sum(s.get("requests", 0) for s in sessions_in),
         "scanned_agents": STATE.get("agents", []),
     }
     data["project"] = {"id": project["id"], "name": project["name"], "path": repo,
                        "authors": n_authors, "ref": ref}
+    data["daily_ai"] = daily_ai(sessions_in)
+    base = trunk(repo) or ref
+    data["wip"] = open_work(repo, base)
+    data["wip_base"] = base
+    data["today"] = datetime.now().astimezone().date().isoformat()
+    data["prices"] = {"as_of": PRICED_AS_OF}
     return data
+
+
+def daily_ai(sessions: list) -> dict:
+    """{date: {prompts: {agent: n}, tok, cost, unpriced, sessions}} across this project's sessions."""
+    out: dict = {}
+    for s in sessions:
+        seen = set()
+        for field in ("prompts", "tok", "cost", "unpriced"):
+            for d, v in (s.get(field) or {}).items():
+                if not d or not v:
+                    continue
+                row = out.setdefault(d, {"prompts": {}, "tok": 0, "cost": 0.0, "unpriced": 0, "sessions": 0})
+                if field == "prompts":
+                    row["prompts"][s["agent"]] = row["prompts"].get(s["agent"], 0) + v
+                else:
+                    row[field] += v
+                if d not in seen and not s.get("subagent"):
+                    row["sessions"] += 1
+                    seen.add(d)
+    for row in out.values():
+        row["cost"] = round(row["cost"], 4)
+    return dict(sorted(out.items()))
+
+
+def trunk(repo: str) -> str | None:
+    """The branch work is delivered to: the remote's default branch, else a local main or master."""
+    head = git_out(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD").strip()
+    if head:
+        return head
+    for name in ("main", "master", "trunk", "develop"):
+        if git_out(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + name).strip():
+            return name
+    return None
+
+
+def open_work(repo: str, ref: str, limit: int = 30) -> list:
+    """Branches holding commits that haven't reached `ref` (the trunk): work in flight or stuck.
+
+    Newest first. A branch that also exists on a remote is listed once, as the local branch."""
+    fmt = "%(refname)%00%(refname:short)%00%(objectname)%00%(committerdate:iso-strict)%00%(subject)"
+    rows = []
+    for line in git_out(repo, "for-each-ref", "--sort=-committerdate", "--format=" + fmt, "--no-merged=" + ref,
+                        "refs/heads", "refs/remotes").splitlines():
+        parts = line.split("\x00")
+        if len(parts) != 5:
+            continue
+        full, short, sha, date, subject = parts
+        if full.endswith("/HEAD") or short == ref or short.endswith("/" + ref):
+            continue
+        rows.append((full.startswith("refs/heads/"), short, sha, date, subject))
+    # A branch and its copy on a remote are one piece of work: keep the local branch.
+    local_names = {short for local, short, *_ in rows if local}
+    rows = [r for r in rows if r[0] or r[1].split("/", 1)[-1] not in local_names]
+    seen, out = set(), []
+    for local, short, sha, date, subject in sorted(rows, key=lambda r: (r[3], r[0]), reverse=True):
+        if sha in seen:
+            continue
+        seen.add(sha)
+        ahead = git_out(repo, "rev-list", "--count", f"{ref}..{sha}").strip()
+        out.append({"ref": short, "local": local, "sha": sha[:7], "last": day_of(date), "subject": subject,
+                    "ahead": int(ahead) if ahead.isdigit() else None})
+        if len(out) >= limit:
+            break
+    return out
 
 
 # ----------------------------------------------------------------- http
