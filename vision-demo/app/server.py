@@ -620,6 +620,62 @@ def open_work(repo: str, ref: str, limit: int = 30) -> list:
     return out
 
 
+# ----------------------------------------------------------------- shortcuts (VCA.exe on Windows)
+
+# Windows shortcuts are made through PowerShell's WScript.Shell, so no extra library is bundled.
+# Values reach the script through environment variables, never by pasting them into its text.
+# VCA_SHORTCUT_DIRS replaces the Start menu and desktop folders; tests use it.
+_SHORTCUT_PS = r"""
+$ErrorActionPreference = 'Stop'
+$sh = New-Object -ComObject WScript.Shell
+if ($env:VCA_SHORTCUT_DIRS) { $dirs = $env:VCA_SHORTCUT_DIRS -split ';' }
+else { $dirs = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')) }
+$out = @()
+foreach ($d in $dirs) {
+  $p = Join-Path $d 'VCA.lnk'
+  if ($env:VCA_MODE -eq 'create') {
+    $l = $sh.CreateShortcut($p)
+    $l.TargetPath = $env:VCA_TARGET
+    $l.WorkingDirectory = Split-Path $env:VCA_TARGET
+    $l.IconLocation = $env:VCA_TARGET + ',0'
+    $l.Description = 'VCA: how your AI setup changes affect delivery'
+    $l.Save()
+  }
+  $t = ''
+  if (Test-Path -LiteralPath $p) { $t = $sh.CreateShortcut($p).TargetPath }
+  $out += [pscustomobject]@{ path = $p; target = $t }
+}
+ConvertTo-Json -InputObject @($out) -Compress
+"""
+
+
+def shortcuts(create: bool = False, target: str | None = None) -> dict:
+    """Whether VCA is on the Start menu and desktop, optionally adding it first.
+
+    Only offered for the packaged program on Windows: from source, the program is python.exe."""
+    if not (FROZEN and sys.platform.startswith("win")):
+        return {"available": False}
+    target = target or sys.executable
+    env = {**os.environ, "VCA_MODE": "create" if create else "status", "VCA_TARGET": target}
+    try:
+        p = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                            "-Command", _SHORTCUT_PS], env=env, capture_output=True, text=True, timeout=30,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        rows = json.loads(p.stdout) if p.returncode == 0 and p.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        rows = None
+    if rows is None:
+        return {"available": True, "error": "Windows didn't let VCA add shortcuts.", "items": [],
+                "folder": str(Path(target).parent)}
+    names = ["Start menu", "Desktop"] if not os.environ.get("VCA_SHORTCUT_DIRS") else [r["path"] for r in rows]
+    same = lambda t: bool(t) and os.path.normcase(os.path.abspath(t)) == os.path.normcase(os.path.abspath(target))
+    items = [{"where": n, "added": same(r["target"]), "elsewhere": bool(r["target"]) and not same(r["target"])}
+             for n, r in zip(names, rows)]
+    folder = Path(target).parent
+    return {"available": True, "items": items, "added": all(i["added"] for i in items),
+            "folder": str(folder), "in_downloads": folder.name.lower() == "downloads"}
+
+
 # ----------------------------------------------------------------- http
 
 WEB = (Path(getattr(sys, "_MEIPASS", HERE)) if FROZEN else HERE) / "web"
@@ -681,6 +737,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == "/api/agents":
             return self._send(200, {"agents": detect(), "git": git_available()})
+        if url.path == "/api/shortcuts":
+            return self._send(200, shortcuts())
         if url.path.startswith("/api/branches/"):
             p = self._project(url.path.rsplit("/", 1)[-1])
             if not p or not p["git"]:
@@ -716,6 +774,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(exc)})
             STATE["last_result"] = scan(STATE.get("agents", []))
             return self._send(200, {**STATE["last_result"], "added": root})
+        if url.path == "/api/shortcuts":
+            return self._send(200, shortcuts(create=True))
         if url.path == "/api/remove-folder":
             STATE["manual"].discard(str(body.get("path", "")))
             STATE["last_result"] = scan(STATE.get("agents", []))

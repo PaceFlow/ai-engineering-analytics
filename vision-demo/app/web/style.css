@@ -204,6 +204,9 @@ td:first-child{white-space:normal}
 .why p{margin:8px 0 0}
 .foot{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
 .banner{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 18px;border-radius:12px;background:var(--warn-soft);color:#7a3a06;margin-bottom:20px}
+.banner.info{background:var(--accent-soft);color:var(--ink);border:1px solid var(--accent-ring)}
+.banner.ok{background:var(--good-soft);color:#0f5a3c}
+.sc-slot:empty{display:none}
 .select{min-height:38px;padding:6px 32px 6px 12px;border:1px solid #d5d9df;border-radius:10px;background:#fff;font-size:14px;max-width:320px}
 
 /* what needs you */

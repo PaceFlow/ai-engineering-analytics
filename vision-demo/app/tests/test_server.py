@@ -400,6 +400,11 @@ class HttpTests(Fixture):
         with mock.patch("shutil.which", return_value=None):
             self.assertIs(self.call("GET", "/api/agents")[1]["git"], False)
 
+    def test_shortcuts_are_not_offered_when_run_from_source(self):
+        self.assertEqual(self.call("GET", "/api/shortcuts"), (200, {"available": False}))
+        self.assertEqual(self.call("POST", "/api/shortcuts", {}), (200, {"available": False}))
+        self.assertEqual(self.call("POST", "/api/shortcuts", {}, host="evil.example")[0], 403)
+
     def test_rejects_other_hosts(self):
         self.assertEqual(self.call("GET", "/api/agents", host="evil.example")[0], 403)
 
@@ -488,3 +493,33 @@ class LaunchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(sys.platform.startswith("win") and shutil.which("powershell"), "Windows shortcuts")
+class ShortcutTests(unittest.TestCase):
+    """Real shortcuts, made in temporary folders instead of the Start menu and desktop."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        dirs = [self.tmp / "start", self.tmp / "desk"]
+        for d in dirs:
+            d.mkdir()
+        self.exe = str(self.tmp / "VCA.exe")
+        Path(self.exe).write_bytes(b"")
+        patches = [mock.patch.object(server, "FROZEN", True),
+                   mock.patch.dict(os.environ, {"VCA_SHORTCUT_DIRS": ";".join(map(str, dirs))})]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.dirs = dirs
+
+    def test_adds_shortcuts_and_spots_ones_for_another_copy(self):
+        before = server.shortcuts(target=self.exe)
+        self.assertEqual((before["available"], before["added"]), (True, False))
+        after = server.shortcuts(create=True, target=self.exe)
+        self.assertTrue(after["added"])
+        self.assertTrue(all((d / "VCA.lnk").is_file() for d in self.dirs))
+        other = server.shortcuts(target=str(self.tmp / "elsewhere" / "VCA.exe"))
+        self.assertFalse(other["added"])
+        self.assertTrue(all(i["elsewhere"] for i in other["items"]))

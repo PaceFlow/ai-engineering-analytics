@@ -16,6 +16,11 @@ Users who don't want Python or a terminal download `VCA.exe` and double-click it
 the same server, opens the browser, and shows a small window that stops VCA when closed. Git is
 still needed on the computer; the page shows a banner with a link when it's missing.
 
+On the first screens, VCA.exe offers to add itself to the Start menu and desktop (`/api/shortcuts`,
+made with PowerShell's WScript.Shell, no extra library). If the shortcuts point at another copy of
+VCA.exe it offers to update them, and if VCA.exe is in Downloads it suggests moving it first.
+Run from source, the offer is never shown.
+
 Build it on Windows (PyInstaller can't cross-compile, so build macOS and Linux versions on those):
 
 ```

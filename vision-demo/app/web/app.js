@@ -123,6 +123,41 @@ function gitBanner(redraw) {
     h('span', {class: 'row', style: {gap: '8px'}}, h('a', {class: 'btn ghost small', href: 'https://git-scm.com/downloads', target: '_blank', rel: 'noopener'}, 'Get git ↗'), again));
 }
 
+// VCA.exe on Windows: offer to put VCA on the Start menu and desktop, so it can be opened
+// like any app instead of being looked for in Downloads. Asked once; checked in the background.
+function shortcutOffer() {
+  const box = h('div', {class: 'sc-slot'});
+  if (store.get('shortcutsDismissed', false) && !S.scJustAdded) return box;
+  const fill = sc => {
+    box.replaceChildren();
+    if (!sc || !sc.available) return;
+    if (S.scJustAdded) {
+      if (sc.added) box.append(h('div', {class: 'banner ok', role: 'status'}, h('span', {}, h('b', {}, 'Done. '), 'VCA is on your Start menu and desktop. Next time, open it from there.')));
+      return;
+    }
+    if (sc.added) return;
+    const moved = sc.items.some(i => i.elsewhere);
+    const add = h('button', {class: 'btn dark small', type: 'button', onclick: async () => {
+      add.disabled = true; add.textContent = 'Adding…';
+      try { S.sc = await api('/api/shortcuts', {}); } catch (e) { S.sc = {available: true, error: e.message, items: []}; }
+      if (S.sc.added) { S.scJustAdded = true; store.set('shortcutsDismissed', true); }
+      fill(S.sc);
+    }}, moved ? 'Update shortcuts' : 'Add shortcuts');
+    const later = h('button', {class: 'btn ghost small', type: 'button', onclick: () => { store.set('shortcutsDismissed', true); box.replaceChildren(); }}, 'Not now');
+    box.append(h('div', {class: 'banner info', role: 'region', 'aria-label': 'Shortcuts'},
+      h('span', {},
+        h('b', {}, moved ? 'Your VCA shortcuts open an older copy. ' : 'Open VCA like any other app. '),
+        moved ? 'Point them at this VCA.exe, so the Start menu and desktop open the version you’re using now.'
+          : 'Add VCA to your Start menu and desktop, so next time you don’t have to look for the file.',
+        sc.in_downloads ? h('span', {class: 'tiny', style: {display: 'block', marginTop: '6px'}}, 'VCA.exe is in your Downloads folder. If you tidy Downloads from time to time, first move VCA.exe somewhere safe (for example Documents), open it from there, and add the shortcuts then.') : null,
+        sc.error ? h('span', {class: 'error', style: {display: 'block'}}, sc.error + ' You can still open VCA.exe from ' + sc.folder + '.') : null),
+      h('span', {class: 'row', style: {gap: '8px'}}, later, add)));
+  };
+  if (S.sc) fill(S.sc);
+  else api('/api/shortcuts').then(sc => { S.sc = sc; fill(sc); }).catch(() => {});
+  return box;
+}
+
 async function viewWelcome() {
   if (!S.agents) {
     mount(h('div', {class: 'wrap'}, h('p', {class: 'muted'}, 'Checking this computer for coding agents…')));
@@ -179,7 +214,7 @@ async function viewWelcome() {
   }
 
   sync();
-  mount(h('div', {class: 'wrap fade-in'}, stepper(1), gitBanner(viewWelcome),
+  mount(h('div', {class: 'wrap fade-in'}, stepper(1), gitBanner(viewWelcome), shortcutOffer(),
     h('div', {class: 'hero'},
       h('div', {},
         h('span', {class: 'eyebrow'}, 'Welcome to VCA'),
@@ -315,7 +350,7 @@ async function viewProjects() {
   }
   draw();
   if (S.git === undefined) { try { S.git = (await api('/api/agents')).git !== false; } catch (e) { /* the scan will report it */ } }
-  mount(h('div', {class: 'wrap fade-in'}, stepper(3), gitBanner(viewProjects),
+  mount(h('div', {class: 'wrap fade-in'}, stepper(3), gitBanner(viewProjects), shortcutOffer(),
     h('span', {class: 'eyebrow'}, 'Step 3'),
     h('h1', {style: {fontSize: '40px', marginTop: '8px'}}, 'Pick a project to track'),
     h('p', {class: 'lead'}, 'These are the folders your agents have worked in. VCA can track the ones with git history, because that’s where finished work shows up.'),
