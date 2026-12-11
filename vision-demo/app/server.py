@@ -22,7 +22,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
 FROZEN = bool(getattr(sys, "frozen", False))  # running as the packaged VCA program (VCA.exe)
@@ -472,11 +472,13 @@ def branches(repo: str) -> dict:
     each commit's first parent; the per-branch counts are then walked here.
     """
     current = git_out(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
-    rows = [line.split(" ", 2) for line in git_out(
-        repo, "for-each-ref", "--sort=-committerdate", "--format=%(objectname) %(refname) %(refname:short)",
-        "refs/heads", "refs/remotes").splitlines() if line.count(" ") >= 2]
-    rows = [(sha, short) for sha, full, short in rows if not full.endswith("/HEAD")][:40]
-    tips = sorted({sha for sha, _ in rows})
+    rows = [line.split("\x00") for line in git_out(
+        repo, "for-each-ref", "--sort=-committerdate",
+        "--format=%(objectname)%00%(refname)%00%(refname:short)%00%(committerdate:iso-strict)",
+        "refs/heads", "refs/remotes").splitlines()]
+    rows = [(r[0], r[2], r[1].startswith("refs/heads/"), day_of(r[3])) for r in rows
+            if len(r) == 4 and not r[1].endswith("/HEAD")][:40]
+    tips = sorted({sha for sha, *_ in rows})
     touched = set(git_out(repo, "rev-list", "--first-parent", *tips, "--", *SETUP_PATHSPECS).split()) if tips else set()
     parent = {}
     for line in (git_out(repo, "rev-list", "--first-parent", "--parents", *tips).splitlines() if tips else []):
@@ -495,10 +497,34 @@ def branches(repo: str) -> dict:
             memo[c] = n
         return n
 
-    out = [{"ref": short, "changes": count(sha)} for sha, short in rows]
+    out = [{"ref": short, "changes": count(sha), "local": local, "last": last} for sha, short, local, last in rows]
     best = max(out, key=lambda b: b["changes"], default=None)
     return {"current": current, "branches": out,
             "suggested": best["ref"] if best and best["changes"] else current}
+
+
+def valid_ref(repo: str, ref: str) -> bool:
+    return bool(ref) and not ref.startswith("-") and bool(git_out(repo, "rev-parse", "--verify", "--quiet", ref + "^{commit}"))
+
+
+def setup_diff(repo: str, a: str, b: str, limit: int = 20) -> dict:
+    """Changes to the AI setup that one branch has and the other doesn't, newest first.
+
+    Walks first parents only, the same history the branch counts use, so a merged
+    feature branch counts once, as the merge that brought it in."""
+    def only(x, y):
+        out = []
+        raw = git_out(repo, "log", "--first-parent", "--diff-merges=first-parent", "--name-only",
+                      "--format=%x01%h%x00%cI%x00%s", f"-{limit}", x, "^" + y, "--", *SETUP_PATHSPECS)
+        for block in raw.split("\x01")[1:]:
+            head, _, files = block.partition("\n")
+            parts = head.split("\x00")
+            if len(parts) != 3:
+                continue
+            out.append({"sha": parts[0], "date": day_of(parts[1]), "subject": parts[2],
+                        "files": [f for f in files.splitlines() if f.strip()]})
+        return out
+    return {"a_only": only(a, b), "b_only": only(b, a)}
 
 
 # Git analysis depends only on the repo and the commit the branch points at, so it is kept
@@ -744,7 +770,16 @@ class Handler(BaseHTTPRequestHandler):
             if not p or not p["git"]:
                 return self._send(404, {"error": "Pick a project from the list first."})
             return self._send(200, branches(p["path"]))
-        name = "index.html" if url.path in ("/", "") else url.path.lstrip("/")
+        if url.path.startswith("/api/setup-diff/"):
+            p = self._project(url.path.rsplit("/", 1)[-1])
+            if not p or not p["git"]:
+                return self._send(404, {"error": "Pick a project from the list first."})
+            q = parse_qs(url.query)
+            a, b = (q.get("a") or [""])[0], (q.get("b") or [""])[0]
+            if not valid_ref(p["path"], a) or not valid_ref(p["path"], b):
+                return self._send(400, {"error": "One of those branches wasn't found in this project."})
+            return self._send(200, setup_diff(p["path"], a, b))
+        name ="index.html" if url.path in ("/", "") else url.path.lstrip("/")
         f = (WEB / name).resolve()
         if WEB.resolve() not in f.parents or not f.is_file():
             f = WEB / "index.html"

@@ -30,7 +30,7 @@ const store = {
 async function api(path, body) {
   const res = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
   const data = await res.json().catch(() => ({error: 'The VCA server sent an unreadable reply.'}));
-  if (!res.ok) throw new Error(data.error || 'Something went wrong.');
+  if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), {status: res.status});
   return data;
 }
 const DAY = 864e5;
@@ -39,7 +39,7 @@ const iso = d => new Date(d).toISOString().slice(0, 10);
 const fmtD = (s, o) => dt(s).toLocaleDateString('en-GB', Object.assign({timeZone: 'UTC'}, o || {day: 'numeric', month: 'short', year: 'numeric'}));
 const monday = s => { const d = dt(s); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return iso(d); };
 const dur = d => { if (d == null) return 'unknown'; const m = d * 1440; if (m < 60) return Math.max(1, Math.round(m)) + ' min'; if (d < 2) return (m / 60).toFixed(m < 600 ? 1 : 0) + ' h'; return d.toFixed(1) + ' days'; };
-const kTok = v => v == null ? 'no record' : v >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : v >= 1e3 ? Math.round(v / 1e3) + 'k' : String(Math.round(v));
+const kTok = v => v == null ? 'no record' : v >= 1e9 ? (v / 1e9).toFixed(2) + 'B' : v >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : v >= 1e3 ? Math.round(v / 1e3) + 'k' : String(Math.round(v));
 const pct = v => v == null ? 'unknown' : Math.round(v * 100) + '%';
 const plural = (n, w, p) => n + ' ' + (n === 1 ? w : (p || w + 's'));
 // Whole calendar days between a date and today on this computer's clock.
@@ -71,15 +71,19 @@ const S = {
   agents: null, picked: null, scan: null, query: '', showAll: false,
   data: null, branches: null, ref: null, metric: 'work', prov: 'all', sel: null, open: null, loadingId: null,
   win: store.get('win', 28), pmetric: 'tasks', day: null, anchor: null, showWait: false,
+  folded: store.get('sideFolded', false), sideOpen: false, cwin: null,
 };
 
 // ------------------------------------------------------------------ router
 function route() {
+  closeBranchMenu();
+  const g = $('#guide'); if (g && !g.hidden) g.hidden = true; // its "you are here" belongs to the page it was opened on
   const [path, q] = location.hash.replace(/^#/, '').split('?');
   const params = new URLSearchParams(q || '');
   const parts = path.split('/').filter(Boolean);
   if (parts[0] === 'scan') return viewScan();
   if (parts[0] === 'projects') return viewProjects();
+  if (parts[0] === 'p' && parts[1] && parts[2] === 'compare') return viewCompare(parts[1], params.get('a'), params.get('b'));
   if (parts[0] === 'p' && parts[1]) return viewDashboard(parts[1], params.get('ref'));
   return viewWelcome();
 }
@@ -101,9 +105,12 @@ function setCrumbs(extra) {
   const c = $('#crumbs');
   const picked = S.picked ? [...S.picked].map(a => AGENT[a].name) : [];
   const kids = [];
+  if (location.hash.startsWith('#/p/')) return put(c);  // the side panel holds these on the dashboard
   if (picked.length && location.hash !== '' && location.hash !== '#/') {
-    kids.push(h('span', {class: 'crumb'}, h('span', {}, 'Agents'), h('b', {}, list(picked)),
-      h('a', {href: '#/', class: 'tiny'}, 'Change')));
+    // Each picked agent as its own chip, then + to pick more.
+    kids.push(h('div', {class: 'achips', role: 'group', 'aria-label': 'Agents VCA reads'}, h('span', {class: 'achips-k'}, 'Agents'),
+      [...S.picked].map(a => h('span', {class: 'achip'}, h('span', {class: 'av', style: {background: AGENT[a].c}}, AGENT[a].i), AGENT[a].name)),
+      h('a', {href: '#/', class: 'achip-add', title: 'Add or remove agents', 'aria-label': 'Add or remove agents'}, '+')));
   }
   if (extra) kids.push(extra);
   put(c, ...kids);
@@ -118,7 +125,8 @@ function network({agents, perAgent, className, label, cx = 0.5, size = 0.6}) {
   const cv = h('canvas', label ? {class: className, role: 'img', 'aria-label': label} : {class: className, 'aria-hidden': 'true'});
   let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
   const ring = agents.length > 1 ? 0.48 : 0;
-  const nodes = agents.map(([id], k) => { const a = k / agents.length * Math.PI * 2 + 0.5;
+  const ang = agents.map((_, k) => k / agents.length * Math.PI * 2 + 0.5);
+  const nodes = agents.map(([id], k) => { const a = ang[k];
     return {x: Math.cos(a) * ring, y: (rnd() - 0.5) * 0.5, z: Math.sin(a) * ring, hub: id}; });
   agents.forEach(([, n], k) => { const c = nodes[k], m = perAgent(n);
     for (let i = 0; i < m; i++) { const u = rnd() * 2 - 1, th = rnd() * Math.PI * 2, r = 0.18 + Math.pow(rnd(), 0.7) * 0.42, q = Math.sqrt(1 - u * u);
@@ -126,6 +134,9 @@ function network({agents, perAgent, className, label, cx = 0.5, size = 0.6}) {
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let px = -1e4, py = -1e4, tx = 0, ty = 0, mx = 0, my = 0, tick = -1, col = {};
   const t0 = performance.now();
+  // Turning: a slow spin, or, with an agent picked, the shortest turn until its hub faces you.
+  let rot = 0, last = t0, fk = -1;
+  cv.focus = id => { fk = agents.findIndex(([a]) => a === id); if (still && fk >= 0 && ring) rot = -Math.PI / 2 - ang[fk]; };
   // Draw only while the network is on screen; scrolled away, it rests until it comes back.
   let onScreen = true, resting = false;
   const io = new IntersectionObserver(es => { onScreen = es[es.length - 1].isIntersecting; if (onScreen && resting) { resting = false; requestAnimationFrame(frame); } });
@@ -144,27 +155,31 @@ function network({agents, perAgent, className, label, cx = 0.5, size = 0.6}) {
     if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(ht * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(ht * dpr); }
     const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, ht);
     mx += (tx - mx) * 0.06; my += (ty - my) * 0.06;
-    const t = still ? 0 : (now - t0) / 1000, ry = t * 0.12 + mx * 1.6, rx = 0.28 + my * 0.9;
+    const step = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+    if (fk >= 0 && ring) { let d = (-Math.PI / 2 - ang[fk] - rot) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; rot += still ? d : d * Math.min(1, step * 3); }
+    else if (!still) rot += step * 0.12;
+    const t = still ? 0 : (now - t0) / 1000, ry = rot + mx * 1.6, rx = 0.28 + my * 0.9;
     const R = Math.min(w * 0.5, ht) * size, ox = w * cx, oy = ht * 0.5, cy = Math.cos(ry), sy = Math.sin(ry), cxr = Math.cos(rx), sxr = Math.sin(rx);
     const P = nodes.map(n => { const bob = n.ph != null ? Math.sin(t * 0.8 + n.ph) * 0.015 : 0;
       const x = n.x * cy - n.z * sy, z1 = n.x * sy + n.z * cy, y = (n.y + bob) * cxr - z1 * sxr, z = (n.y + bob) * sxr + z1 * cxr, s = 2.6 / (2.6 + z);
       return {x: ox + x * R * s, y: oy + y * R * s, s, z, n}; });
     const lim = 40 + R * 0.12, hr = Math.min(80, R * 0.32), hot = new Set();
     if (px > -1e3) P.map((p, i) => [(p.x - px) ** 2 + (p.y - py) ** 2, i]).filter(([d]) => d < hr * hr).sort((a, b) => a[0] - b[0]).slice(0, 10).forEach(([, i]) => hot.add(i));
-    P.forEach((p, i) => { p.i = i; });
+    P.forEach((p, i) => { p.i = i; p.dim = fk >= 0 && (p.n.hub ? agents[i][0] !== agents[fk][0] : p.n.of !== fk); });
     for (let i = 0; i < P.length; i++) { const a = P[i];
       for (let j = i + 1; j < P.length; j++) { const b = P[j], d = Math.hypot(a.x - b.x, a.y - b.y);
         const tie = (a.n.hub && b.n.of === i) || (b.n.hub && a.n.of === j);
         if (d < lim || (tie && d < lim * 2.4)) { const lit = hot.has(i) && hot.has(j);
-          g.globalAlpha = lit ? Math.max(0.5, 1 - d / (lim * 2.4)) : (tie ? 0.55 : 1 - d / lim);
+          g.globalAlpha = (lit ? Math.max(0.5, 1 - d / (lim * 2.4)) : (tie ? 0.55 : 1 - d / lim)) * (a.dim || b.dim ? 0.25 : 1);
           g.strokeStyle = lit ? col.hot : col.link; g.lineWidth = lit ? 1.6 : 1;
           g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); } } }
     g.globalAlpha = 1;
     P.slice().sort((a, b) => b.z - a.z).forEach(p => {
-      if (p.n.hub) { const c = col.agent[p.n.hub], r = 8 * p.s;
-        g.shadowColor = c; g.shadowBlur = 22; g.fillStyle = c; g.beginPath(); g.arc(p.x, p.y, r, 0, 6.3); g.fill(); g.shadowBlur = 0;
-        g.fillStyle = col.label; g.font = '600 13px Inter, "Segoe UI", sans-serif'; g.textAlign = 'center'; g.fillText(AGENT[p.n.hub].name, p.x, p.y - r - 9); }
-      else { const lit = hot.has(p.i); g.fillStyle = lit ? col.hot : col.node; g.globalAlpha = lit ? 1 : Math.min(1, 0.45 + 0.55 * (p.s - 0.7) / 0.6);
+      if (p.n.hub) { const c = col.agent[p.n.hub], on = fk >= 0 && !p.dim, r = (on ? 11 : 8) * p.s;
+        g.globalAlpha = p.dim ? 0.3 : 1;
+        g.shadowColor = c; g.shadowBlur = on ? 34 : 22; g.fillStyle = c; g.beginPath(); g.arc(p.x, p.y, r, 0, 6.3); g.fill(); g.shadowBlur = 0;
+        g.fillStyle = col.label; g.font = (on ? '700 15px' : '600 13px') + ' Inter, "Segoe UI", sans-serif'; g.textAlign = 'center'; g.fillText(AGENT[p.n.hub].name, p.x, p.y - r - 9); g.globalAlpha = 1; }
+      else { const lit = hot.has(p.i); g.fillStyle = lit ? col.hot : col.node; g.globalAlpha = (lit ? 1 : Math.min(1, 0.45 + 0.55 * (p.s - 0.7) / 0.6)) * (p.dim ? 0.22 : 1);
         g.beginPath(); g.arc(p.x, p.y, (lit ? 3.6 : 2.3) * p.s, 0, 6.3); g.fill(); g.globalAlpha = 1; } });
     requestAnimationFrame(frame);
   };
@@ -176,7 +191,7 @@ function network({agents, perAgent, className, label, cx = 0.5, size = 0.6}) {
 // Each dot stands for a few of your prompts (sessions when no prompts were counted), grouped by agent.
 function projectNetwork(D) {
   const key = D.project.id + '|' + D.project.ref;
-  if (S.net && S.net.key === key) { S.net.cv.start(); return S.net.cv; }
+  if (S.net && S.net.key === key) { S.net.cv.start(); S.net.cv.focus(S.prov === 'all' ? null : S.prov); return S.net.cv; }
   const prompts = {};
   Object.values(D.daily_ai || {}).forEach(r => Object.entries(r.prompts || {}).forEach(([a, n]) => { prompts[a] = (prompts[a] || 0) + n; }));
   const unit = Object.values(prompts).some(n => n > 0) ? 'prompt' : 'session';
@@ -188,7 +203,375 @@ function projectNetwork(D) {
   const cv = network({agents, className: 'net', label, cx: innerWidth > 900 ? 0.74 : 0.5, size: innerWidth > 900 ? 0.5 : 0.85,
     perAgent: n => n ? Math.max(3, Math.round(n / per)) : 0});
   S.net = {key, cv, total, per, unit};
+  cv.focus(S.prov === 'all' ? null : S.prov);
   return cv;
+}
+
+// ------------------------------------------------------------------ side panel (dashboard and comparison)
+// Everything you can switch, in one dark panel: the project, who did the work, the branch, and
+// where you are on the page. It folds into a slim rail; on small screens it sits above the page.
+const ZONES = [['z-overview', 'The answer', 'var(--z1)'], ['z-attention', 'What needs you', 'var(--z2)'], ['z-pulse', 'How it’s going', 'var(--z4)'],
+  ['z-changes', 'AI changes and results', 'var(--z5)'], ['z-recs', 'What to try next', 'var(--z3)']];
+const ICON = {
+  folder: '<path d="M2 4.5h4l1.5 1.5H14v6.5H2z" stroke-linejoin="round"/>',
+  branch: '<circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.4-2 3-7 3.8"/>',
+  compare: '<path d="M3 5h10M3 11h10M10 2l3 3-3 3M6 8l-3 3 3 3" stroke-linejoin="round"/>',
+  fold: '<path d="M10 3.5L5.5 8l4.5 4.5" stroke-linejoin="round"/>',
+  search: '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>',
+  back: '<path d="M13 8H3.5M7 4L3 8l4 4" stroke-linejoin="round"/>',
+  swap: '<path d="M4 3v10M4 13l-2.5-2.5M4 13l2.5-2.5M12 13V3M12 3L9.5 5.5M12 3l2.5 2.5" stroke-linejoin="round"/>',
+};
+function icon(name) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('viewBox', '0 0 16 16'); s.setAttribute('class', 'ico'); s.setAttribute('aria-hidden', 'true');
+  s.setAttribute('fill', 'none'); s.setAttribute('stroke', 'currentColor'); s.setAttribute('stroke-width', '1.6'); s.setAttribute('stroke-linecap', 'round');
+  s.innerHTML = ICON[name]; return s;
+}
+const short = ref => ref.replace(/^origin\//, '');
+const remoteOf = ref => (S.branches.branches.find(b => b.ref === ref) || {}).local === false;
+
+// Each agent's share of your prompts on this project (sessions when no prompts were counted).
+function agentShare(D) {
+  const prompts = {};
+  Object.values(D.daily_ai || {}).forEach(r => Object.entries(r.prompts || {}).forEach(([a, n]) => { prompts[a] = (prompts[a] || 0) + n; }));
+  const unit = Object.values(prompts).some(n => n > 0) ? 'prompt' : 'session';
+  const counts = unit === 'prompt' ? prompts : D.ai.sessions;
+  const list = Object.entries(counts).filter(([a, n]) => n > 0 && AGENT[a]).sort((a, b) => b[1] - a[1]);
+  const total = list.reduce((s, [, n]) => s + n, 0);
+  return {unit, list, total, share: a => total ? (counts[a] || 0) / total : 0};
+}
+function builtBy(D) {
+  const A = agentShare(D);
+  if (!A.list.length) return null;
+  const [top] = A.list[0], rest = A.list.slice(1).map(([a]) => AGENT[a].name + ' ' + pct(A.share(a)));
+  return h('p', {class: 'built'}, h('span', {class: 'av', style: {background: AGENT[top].c}}, AGENT[top].i),
+    h('span', {}, A.list.length === 1 ? ['Built with ', h('b', {}, AGENT[top].name), ' (all of your ' + A.unit + 's here)']
+      : ['Built mostly with ', h('b', {}, AGENT[top].name), ' (' + pct(A.share(top)) + ' of your ' + A.unit + 's here), then ' + list(rest) + '.']));
+}
+
+function setAgent(id) {
+  S.prov = id;
+  if (S.net) S.net.cv.focus(id === 'all' ? null : id);
+  if (location.hash.includes('/compare')) drawSide(); else drawDashboard();
+}
+
+const isNarrow = () => matchMedia('(max-width: 900px)').matches;
+function toggleSide() {
+  if (isNarrow()) S.sideOpen = !S.sideOpen;
+  else { S.folded = !S.folded; store.set('sideFolded', S.folded); }
+  const d = $('.dash'); if (!d) return;
+  d.classList.toggle('folded', !!S.folded); d.classList.toggle('m-open', !!S.sideOpen);
+  const b = $('.side-fold'); const open = isNarrow() ? S.sideOpen : !S.folded;
+  b.setAttribute('aria-expanded', String(open)); b.setAttribute('aria-label', (open ? 'Hide' : 'Show') + ' the side panel'); b.title = open ? 'Hide panel' : 'Show panel';
+}
+
+function sidePanel(D, page) {
+  const A = agentShare(D), B = S.branches.branches, cur = S.ref;
+  const open = isNarrow() ? S.sideOpen : !S.folded;
+  const fold = h('button', {class: 'side-fold', type: 'button', onclick: toggleSide, 'aria-controls': 'side-body', 'aria-expanded': String(open),
+    'aria-label': (open ? 'Hide' : 'Show') + ' the side panel', title: open ? 'Hide panel' : 'Show panel'}, icon('fold'));
+  const row = (cls, attrs, ic, label, extra) => h('button', Object.assign({class: 'srow ' + cls, type: 'button', title: typeof label === 'string' ? label : null}, attrs), ic, h('span', {class: 'lbl'}, label), extra);
+
+  const still = page === 'compare';
+  const agents = still && A.list.length ? [A.list.map(([a]) => row('agent', {disabled: true, title: AGENT[a].name + ', ' + pct(A.share(a)) + ' of your ' + A.unit + 's'},
+      h('span', {class: 'av', style: {background: AGENT[a].c}}, AGENT[a].i), AGENT[a].name, [h('small', {}, pct(A.share(a))), h('span', {class: 'share'}, h('i', {style: {width: (A.share(a) * 100).toFixed(1) + '%', background: AGENT[a].c}}))])),
+    h('p', {class: 'side-none'}, 'A comparison counts every agent’s work.')]
+    : A.list.length ? [
+    row('agent', {'aria-pressed': String(S.prov === 'all'), onclick: () => setAgent('all'), title: 'All agents'}, h('span', {class: 'av all'}, 'All'), 'All agents', h('small', {}, String(A.total))),
+    A.list.map(([a, n]) => row('agent', {'aria-pressed': String(S.prov === a), onclick: () => setAgent(a), title: AGENT[a].name + ', ' + pct(A.share(a)) + ' of your ' + A.unit + 's'},
+      h('span', {class: 'av', style: {background: AGENT[a].c}}, AGENT[a].i), AGENT[a].name, [h('small', {}, pct(A.share(a))), h('span', {class: 'share'}, h('i', {style: {width: (A.share(a) * 100).toFixed(1) + '%', background: AGENT[a].c}}))]))]
+    : h('p', {class: 'side-none'}, 'No agent history for this project on this computer yet.');
+
+  const others = [S.branches.suggested, ...B.map(b => b.ref)].filter((r, i, a) => r !== cur && a.indexOf(r) === i).slice(0, 3);
+  const bInfo = ref => B.find(b => b.ref === ref) || {ref, changes: null};
+  const brow = (ref, on) => row('branch' + (on ? ' on' : ''), {onclick: e => openBranchMenu({mode: 'switch', focus: ref, from: e.currentTarget}), 'aria-haspopup': 'dialog', title: ref + (on ? ' (the branch you’re viewing)' : '')},
+    on ? h('span', {class: 'bdot'}) : h('span', {class: 'bdot off'}), soft(ref), bInfo(ref).changes != null ? h('small', {}, String(bInfo(ref).changes)) : null);
+
+  const nav = page === 'compare'
+    ? h('a', {class: 'srow navback', href: '#/p/' + D.project.id + '?ref=' + encodeURIComponent(cur), title: 'Back to the dashboard'}, icon('back'), h('span', {class: 'lbl'}, 'Back to the dashboard'))
+    : h('ul', {class: 'snav'}, ZONES.map(([id, label, c]) => h('li', {}, h('a', {href: '#' + id, 'data-zone': id, style: {'--zc': c}, title: label,
+        onclick: e => { e.preventDefault(); const z = document.getElementById(id); z && z.scrollIntoView({behavior: 'smooth', block: 'start'}); if (isNarrow() && S.sideOpen) toggleSide(); }},
+      h('i', {}), h('span', {class: 'lbl'}, label)))));
+
+  const who = S.prov !== 'all' && AGENT[S.prov] ? AGENT[S.prov].name : 'All agents';
+  return h('aside', {class: 'side', 'aria-label': 'Project, agents and branch'},
+    h('div', {class: 'side-head'}, h('span', {class: 'side-k'}, 'Project'),
+      h('span', {class: 'side-sum'}, h('b', {}, D.project.name), ' · ', short(cur), ' · ', who), fold),
+    h('div', {class: 'side-body', id: 'side-body'},
+      // In the folded strip the folder icon opens the panel; leaving the dashboard is the job of "Change" in the open panel.
+      h('a', {class: 'srow proj', href: '#/projects', title: S.folded && !isNarrow() ? D.project.name + ': show the panel' : D.project.name + ': change project',
+        onclick: e => { if (S.folded && !isNarrow()) { e.preventDefault(); toggleSide(); } }},
+        icon('folder'), h('span', {class: 'lbl'}, soft(D.project.name)), h('small', {class: 'link'}, 'Change')),
+      h('div', {class: 'side-k'}, 'Who did the work'), agents,
+      h('div', {class: 'side-k'}, 'Branch'),
+      brow(cur, true), others.map(r => brow(r, false)),
+      B.length > others.length + 1 ? row('more', {onclick: e => openBranchMenu({mode: 'switch', from: e.currentTarget}), 'aria-haspopup': 'dialog'}, h('span', {class: 'bdot none'}), 'All ' + plural(B.length, 'branch', 'branches')) : null,
+      h('button', {class: 'scompare', type: 'button', 'aria-haspopup': 'dialog', title: 'Compare two branches', onclick: e => openBranchMenu({mode: 'compare', from: e.currentTarget})}, icon('compare'), h('span', {class: 'lbl'}, 'Compare two branches')),
+      h('div', {class: 'side-k'}, page === 'compare' ? 'Comparing' : 'On this page'), nav));
+}
+function drawSide() { const old = $('.side'); if (old && S.data) old.replaceWith(sidePanel(S.data, location.hash.includes('/compare') ? 'compare' : 'dash')); }
+
+// Light up the section you're reading in the panel.
+function watchZones() {
+  if (S.spy) S.spy.disconnect();
+  document.querySelectorAll('.snav a').forEach(a => { a.parentElement.hidden = !document.getElementById(a.dataset.zone); });
+  const zs = ZONES.map(([id]) => document.getElementById(id)).filter(Boolean);
+  if (!zs.length) return;
+  const seen = new Map();
+  S.spy = new IntersectionObserver(es => {
+    es.forEach(e => seen.set(e.target.id, e.isIntersecting));
+    const on = zs.find(z => seen.get(z.id)) || null;
+    document.querySelectorAll('.snav a').forEach(a => a.classList.toggle('on', !!on && a.dataset.zone === on.id));
+  }, {rootMargin: '-30% 0px -60% 0px'});
+  zs.forEach(z => S.spy.observe(z));
+}
+// Each part of the dashboard is a full-width band with its own colour and a coloured label.
+// When a section's own heading already says the label, that heading becomes the label instead of repeating it.
+function zone(i, ...kids) {
+  const inner = h('div', {class: 'zin'}, kids), name = ZONES[i][1], h2 = inner.querySelector('h2');
+  if (i && h2 && h2.textContent.trim().toLowerCase() === name.toLowerCase()) h2.classList.add('zlabel');
+  else if (i) inner.prepend(h('p', {class: 'zlabel'}, name));
+  return h('section', {class: 'zone', id: ZONES[i][0], style: {'--zc': ZONES[i][2]}, 'aria-label': name}, inner);
+}
+
+// ------------------------------------------------------------------ branch menu
+// Switch to a branch, or pick one to compare with yours. Pointing at a branch previews it.
+function closeBranchMenu() {
+  const m = $('.bmenu-wrap'); if (!m) return;
+  m.remove(); document.removeEventListener('keydown', menuKey, true);
+  if (S.menuFrom && S.menuFrom.isConnected) S.menuFrom.focus({preventScroll: true});
+}
+function menuKey(e) {
+  const m = $('.bmenu'); if (!m) return;
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeBranchMenu(); return; }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const rows = [...m.querySelectorAll('.brow:not([hidden])')]; if (!rows.length) return;
+    e.preventDefault();
+    const i = rows.indexOf(document.activeElement), n = e.key === 'ArrowDown' ? (i + 1) % rows.length : (i <= 0 ? rows.length - 1 : i - 1);
+    rows[n].focus({preventScroll: true});
+    const L = m.querySelector('.blist'), r = rows[n], top = r.offsetTop - L.offsetTop;
+    if (top < L.scrollTop) L.scrollTop = top - 8;
+    else if (top + r.offsetHeight > L.scrollTop + L.clientHeight) L.scrollTop = top + r.offsetHeight - L.clientHeight + 8;
+  }
+}
+function openBranchMenu({mode = 'switch', focus = null, from = null, pick = 'b'}) {
+  closeBranchMenu();
+  S.menuFrom = from; S.menuMode = mode;
+  const D = S.data, B = S.branches.branches, cur = S.ref, pid = D.project.id;
+  // Tag the branch with the most AI-setup changes only when exactly one has that many.
+  const top = Math.max(0, ...B.map(b => b.changes)), most = B.filter(b => b.changes === top).length === 1 ? top : -1;
+  const preview = h('div', {class: 'bprev', 'aria-live': 'polite'});
+  const seg = h('div', {class: 'bseg', role: 'group', 'aria-label': 'What to do with a branch'});
+  const cmpA = () => S.cmpA || cur;
+  const act = ref => {
+    if (S.menuMode === 'compare') {
+      const onCmp = location.hash.includes('/compare');
+      const a = pick === 'a' ? ref : (onCmp ? cmpA() : cur), b = pick === 'a' ? (onCmp && S.cmpB ? S.cmpB : cur) : ref;
+      closeBranchMenu(); go('#/p/' + pid + '/compare?a=' + encodeURIComponent(a) + '&b=' + encodeURIComponent(b));
+    } else { closeBranchMenu(); go('#/p/' + pid + '?ref=' + encodeURIComponent(ref)); }
+  };
+  const drawSeg = () => put(seg, [['switch', 'Switch to it'], ['compare', 'Compare with mine']].map(([m, l]) =>
+    h('button', {type: 'button', 'aria-pressed': String(S.menuMode === m), onclick: () => { S.menuMode = m; drawSeg(); show(shown); }}, l)));
+  let shown = null, ask = 0;
+  // A short list of AI-setup changes: the file it touched and the day.
+  const chList = (items, title) => items.length ? h('div', {class: 'bp-list'}, h('p', {class: 'bp-k'}, title),
+    h('ul', {}, items.slice(0, 3).map(c => h('li', {}, h('span', {class: 'bp-file'}, soft((c.files || [])[0] || 'setup')),
+      h('span', {class: 'bp-sub'}, c.subject), h('span', {class: 'bp-date'}, fmtD(c.date, {day: 'numeric', month: 'short', year: 'numeric'}))))),
+    items.length > 3 ? h('p', {class: 'bp-more'}, 'and ' + plural(items.length - 3, 'more change')) : null) : null;
+  const show = async ref => {
+    shown = ref;
+    list.querySelectorAll('.brow.hl').forEach(r => r.classList.remove('hl'));
+    const row = ref && [...list.querySelectorAll('.brow')].find(r => r.dataset.ref === ref); if (row) row.classList.add('hl');
+    if (!ref) return put(preview, h('p', {class: 'bp-empty'}, 'Point at a branch to see what it has.'));
+    const b = B.find(x => x.ref === ref) || {ref, changes: 0, local: true}, mine = ref === cur;
+    const when = !b.last ? '' : /ago|today|yesterday/.test(ago(b.last)) ? 'Last commit ' + ago(b.last) : 'Last commit in ' + ago(b.last);
+    const facts = h('div', {class: 'bp-facts'}, h('p', {class: 'bp-line muted'}, 'Checking what it has that yours doesn’t…'));
+    const btns = mine ? null : h('div', {class: 'bp-btns'},
+      h('button', {class: 'btn ' + (S.menuMode === 'compare' ? 'ghost' : 'primary') + ' small', type: 'button', onclick: () => { closeBranchMenu(); go('#/p/' + pid + '?ref=' + encodeURIComponent(ref)); }}, 'Switch to it'),
+      h('button', {class: 'btn ' + (S.menuMode === 'compare' ? 'primary' : 'ghost') + ' small', type: 'button', onclick: () => { closeBranchMenu(); go('#/p/' + pid + '/compare?a=' + encodeURIComponent(cur) + '&b=' + encodeURIComponent(ref)); }}, 'Compare with mine'));
+    put(preview, h('span', {class: 'bp-where'}, b.local === false ? 'On the shared copy (' + ref.split('/')[0] + ')' : 'On this computer'),
+      h('h4', {}, soft(ref)),
+      h('p', {class: 'bp-line'}, [when, plural(b.changes || 0, 'change') + ' to your AI setup'].filter(Boolean).join(' · ')),
+      btns,
+      mine ? [h('p', {class: 'bp-line bp-here'}, 'This is the branch you’re viewing now.'), chList([...D.events].reverse(), 'Its latest changes to your AI setup')] : facts);
+    if (mine) return;
+    const n = ++ask;
+    try {
+      const d = await cachedDiff(pid, cur, ref);
+      if (n !== ask || !facts.isConnected) return;
+      put(facts, !d.b_only.length && !d.a_only.length ? h('p', {class: 'bp-line'}, 'It has the same changes to your AI setup as yours.')
+          : d.b_only.length ? chList(d.b_only, 'Only on this branch') : h('p', {class: 'bp-line'}, 'Nothing here that yours doesn’t have.'),
+        chList(d.a_only, 'Only on your branch'));
+    } catch (e) { if (n === ask && facts.isConnected) put(facts, h('p', {class: 'bp-line muted'}, 'Couldn’t compare its history with yours.')); }
+  };
+  const rowFor = b => h('button', {class: 'brow' + (b.ref === focus ? ' hl' : ''), type: 'button', 'data-ref': b.ref, title: b.ref, onclick: () => act(b.ref),
+      onmouseenter: () => show(b.ref), onfocus: () => show(b.ref), 'aria-current': b.ref === cur ? 'true' : null},
+    b.ref === cur ? h('span', {class: 'bcheck', 'aria-hidden': 'true'}, '✓') : h('span', {class: 'bcheck'}),
+    h('span', {class: 'bname'}, soft(b.ref), b.ref === cur || (b.changes === most && most > 0) ? h('span', {class: 'btags'},
+      b.ref === cur ? h('span', {class: 'btag here'}, 'Viewing') : null, b.changes === most && most > 0 ? h('span', {class: 'btag'}, 'Most changes') : null) : null),
+    h('span', {class: 'bmeta'}, plural(b.changes, 'change')));
+  const local = B.filter(b => b.local !== false), shared = B.filter(b => b.local === false);
+  const groups = [['On this computer', local], ['On the shared copy', shared]].filter(([, l]) => l.length).map(([t, l]) =>
+    h('div', {class: 'bgroup'}, h('div', {class: 'bgroup-t'}, t), l.map(rowFor)));
+  const list = h('div', {class: 'blist'}, groups);
+  const none = h('p', {class: 'bp-empty', hidden: true}, 'No branch matches.');
+  const search = h('input', {class: 'bsearch', type: 'search', placeholder: 'Find a branch', 'aria-label': 'Find a branch',
+    oninput: e => { const q = e.target.value.trim().toLowerCase(); let any = false;
+      list.querySelectorAll('.brow').forEach(r => { const hit = !q || r.dataset.ref.toLowerCase().includes(q); r.hidden = !hit; any = any || hit; });
+      list.querySelectorAll('.bgroup').forEach(g => { g.hidden = ![...g.querySelectorAll('.brow')].some(r => !r.hidden); }); none.hidden = any; },
+    onkeydown: e => { if (e.key !== 'Enter') return; e.preventDefault();
+      const q = e.target.value.trim().toLowerCase(), rows = [...list.querySelectorAll('.brow:not([hidden])')];
+      const r = rows.find(x => x.dataset.ref.toLowerCase() === q) || rows.find(x => short(x.dataset.ref).toLowerCase() === q) || rows[0];
+      if (r) act(r.dataset.ref); }});
+  drawSeg();
+  const menu = h('div', {class: 'bmenu', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Branches'},
+    h('div', {class: 'bmenu-l'}, seg, h('label', {class: 'bsearch-wrap'}, icon('search'), search), list, none),
+    preview);
+  const wrap = h('div', {class: 'bmenu-wrap', onmousedown: e => { if (e.target === wrap) closeBranchMenu(); }}, menu);
+  document.body.append(wrap);
+  // Beside the panel on wide screens; a sheet on small ones.
+  if (!isNarrow()) {
+    const side = $('.side').getBoundingClientRect(), a = from ? from.getBoundingClientRect() : side;
+    menu.style.left = Math.round(side.right + 10) + 'px';
+    menu.style.top = Math.round(Math.max(76, Math.min(a.top - 20, innerHeight - menu.offsetHeight - 16))) + 'px';
+  }
+  show(focus || cur);
+  document.addEventListener('keydown', menuKey, true);
+  (focus ? list.querySelector('.brow.hl') : search).focus({preventScroll: true});
+  // Scroll only the list, never the menu itself, so the top of the menu stays in view.
+  const hl = list.querySelector('.brow.hl');
+  if (hl) list.scrollTop = Math.max(0, hl.offsetTop - list.offsetTop - list.clientHeight / 2 + hl.offsetHeight / 2);
+}
+S.diffs = new Map();
+function cachedDiff(pid, a, b) {
+  const k = pid + '\n' + a + '\n' + b;
+  if (!S.diffs.has(k)) S.diffs.set(k, api('/api/setup-diff/' + pid + '?a=' + encodeURIComponent(a) + '&b=' + encodeURIComponent(b)).catch(e => { S.diffs.delete(k); throw e; }));
+  return S.diffs.get(k);
+}
+
+// ------------------------------------------------------------------ compare two branches
+// Same project, same period, two branches: which one is doing better, in plain words.
+const CWIN = [[42, 'Last 6 weeks'], [90, 'Last 3 months'], [0, 'All time']];
+async function analyzed(id, ref) {
+  S.byRef = S.byRef || new Map();
+  const k = id + '\n' + ref;
+  if (!S.byRef.has(k)) S.byRef.set(k, api('/api/analyze', {project: id, ref}).catch(e => { S.byRef.delete(k); throw e; }));
+  return S.byRef.get(k);
+}
+async function viewCompare(id, a, b) {
+  mount(h('div', {class: 'wrap'}, h('div', {class: 'build fade-in', role: 'status'}, h('span', {class: 'eyebrow'}, 'Comparing branches'), h('h1', {style: {fontSize: '34px', marginTop: '8px'}}, 'One moment…'),
+    h('p', {class: 'muted'}, 'Reading both branches’ history.'))));
+  let A, Bd, diff;
+  try {
+    await ensureScan();
+    if (!S.scan.projects.find(p => p.id === id)) throw new Error('That project isn’t in your list any more. Pick one again.');
+    if (S.loadingId !== id) { S.branches = await api('/api/branches/' + id); S.loadingId = id; S.sel = null; S.open = null; S.prov = 'all'; S.day = null; S.anchor = null; S.showWait = false; S.net = null; }
+    a = a || S.ref || S.branches.suggested; b = b || S.branches.branches.map(x => x.ref).find(r => r !== a) || a;
+    const got = await Promise.allSettled([analyzed(id, a), analyzed(id, b), cachedDiff(id, a, b)]);
+    const bad = got.findIndex(g => g.status === 'rejected');
+    if (bad >= 0) {
+      const e = got[bad].reason;
+      if (thin(e) && bad < 2) { const ok = got[0].status === 'fulfilled' ? a : got[1].status === 'fulfilled' ? b : (S.data && S.data.project.id === id ? S.ref : null);
+        if (ok && got[0].status === 'fulfilled') { S.data = got[0].value; S.ref = a; } return mount(thinBranch(id, bad === 0 ? a : b, ok, 'compare')); }
+      throw e;
+    }
+    [A, Bd, diff] = got.map(g => g.value);
+  } catch (e) {
+    return mount(h('div', {class: 'wrap narrow'}, errorBox(e), h('p', {}, h('a', {href: '#/p/' + id}, '← Back to the dashboard'))));
+  }
+  S.ref = a; S.data = A; S.cmpA = a; S.cmpB = b;
+  drawCompare(A, Bd, diff);
+}
+function cmpStats(D, days) {
+  const end = D.today, from = days ? iso(dt(end).getTime() - (days - 1) * DAY) : '0000';
+  const tasks = D.tasks.filter(t => t.end >= from && t.end <= end);
+  const cyc = tasks.map(t => t.cycle_days).filter(v => v != null);
+  const labelled = tasks.filter(t => t.class !== 'unclassified');
+  const fixes = labelled.filter(t => t.class === 'defect' || t.class === 'rework').length;
+  const commits = Object.entries(D.days).filter(([d]) => d >= from && d <= end).reduce((s, [, r]) => s + (r.commits || 0), 0);
+  return {tasks: tasks.length, med: cyc.length ? median(cyc) : null, nCyc: cyc.length, fix: labelled.length ? fixes / labelled.length : null, commits, changes: D.events.length};
+}
+function drawCompare(A, Bd, diff) {
+  const a = S.cmpA, b = S.cmpB, pid = A.project.id;
+  // Until you pick a period, open on the shortest one with enough finished tasks to compare.
+  const enough = d => Math.max(cmpStats(A, d).tasks, cmpStats(Bd, d).tasks) >= A.rules.min_n;
+  const auto = S.cwin == null, win = auto ? (CWIN.map(([d]) => d).find(enough) ?? 0) : S.cwin;
+  const x = cmpStats(A, win), y = cmpStats(Bd, win);
+  const nA = short(a), nB = short(b);
+  const N = (n, cls) => h('b', {class: cls}, soft(n));
+  // A difference counts only when it is clearly bigger than week-to-week noise.
+  const more = (p, q) => p - q >= 2 && p >= q * 1.15, faster = (p, q) => p != null && q != null && q - p >= 0.01 && (q - p) / q >= 0.2;
+  const said = {
+    tasks: x.tasks === y.tasks ? 'The same number' : !more(x.tasks, y.tasks) && !more(y.tasks, x.tasks) ? 'About the same' : [N(x.tasks > y.tasks ? nA : nB, x.tasks > y.tasks ? 'ca' : 'cb'),
+      Math.min(x.tasks, y.tasks) && Math.max(x.tasks, y.tasks) >= 2 * Math.min(x.tasks, y.tasks) ? ' finished ' + (Math.max(x.tasks, y.tasks) >= 3 * Math.min(x.tasks, y.tasks) ? 'over three times' : 'more than twice') + ' as many'
+        : ' finished ' + Math.abs(x.tasks - y.tasks) + ' more'],
+    med: x.med == null || y.med == null ? 'Can’t say: ' + (x.med == null && y.med == null ? 'neither branch has' : 'one branch has no') + ' finished tasks with a known start'
+      : !faster(x.med, y.med) && !faster(y.med, x.med) ? 'About the same' : [N(x.med < y.med ? nA : nB, x.med < y.med ? 'ca' : 'cb'), '’s tasks take ' + dur(Math.abs(x.med - y.med)) + ' less'],
+    commits: x.commits === y.commits ? 'The same number' : [N(x.commits > y.commits ? nA : nB, x.commits > y.commits ? 'ca' : 'cb'), ' landed ' + Math.abs(x.commits - y.commits) + ' more'],
+    fix: x.fix == null || y.fix == null ? 'Can’t say: ' + (x.fix == null && y.fix == null ? 'neither branch has' : 'one branch has no') + ' tasks whose type is known'
+      : Math.abs(x.fix - y.fix) < 0.05 ? 'About the same' : [N(x.fix > y.fix ? nA : nB, x.fix > y.fix ? 'ca' : 'cb'), ' spent more of its work fixing problems'],
+    changes: !diff.a_only.length && !diff.b_only.length ? 'The same changes on both'
+      : [diff.b_only.length ? [N(nB, 'cb'), ' has ' + plural(diff.b_only.length, 'change') + ' yours doesn’t'] : null,
+        diff.a_only.length && diff.b_only.length ? '; ' : null, diff.a_only.length ? [N(nA, 'ca'), ' has ' + plural(diff.a_only.length, 'change') + ' the other doesn’t'] : null],
+  };
+  // Overall: more tasks and faster tasks are what count; prompts and cost belong to the project, not a branch.
+  const moreA = more(x.tasks, y.tasks), moreB = more(y.tasks, x.tasks), fastA = faster(x.med, y.med), fastB = faster(y.med, x.med);
+  const sa = (moreA ? 1 : 0) + (fastA ? 1 : 0), sb = (moreB ? 1 : 0) + (fastB ? 1 : 0);
+  const why = (more, fast) => more && fast ? 'it finished more tasks, and they took less time.' : more ? 'it finished more tasks.' : 'its tasks took less time.';
+  let verdict;
+  const need = A.rules.min_n;
+  const longer = win ? ' Try a longer period.' : '';
+  if (a === b) verdict = ['These are the same branch, so there’s nothing to compare. Pick another branch for the other side.'];
+  else if (!x.tasks && !y.tasks) verdict = ['Neither branch finished a task in this period, so there’s nothing to compare yet.' + longer];
+  else if (Math.max(x.tasks, y.tasks) < need) verdict = ['Too early to tell: ' + nA + ' finished ' + plural(x.tasks, 'task') + ' and ' + nB + ' ' + plural(y.tasks, 'task') + ' in this period. VCA needs at least ' + need + ' on one side before it says which is doing better.' + longer];
+  else if (sa && !sb) verdict = [N(nA, 'ca'), ' is doing better: ', why(moreA, fastA)];
+  else if (sb && !sa) verdict = [N(nB, 'cb'), ' is doing better: ', why(moreB, fastB)];
+  else if (sa && sb) verdict = ['Mixed: ', N(moreA ? nA : nB, moreA ? 'ca' : 'cb'), ' finished more tasks, but ', N(fastA ? nA : nB, fastA ? 'ca' : 'cb'), '’s took less time.'];
+  else verdict = ['No clear difference between the two in this period.'];
+  const thin = Math.min(x.nCyc, y.nCyc) < A.rules.min_n;
+
+  const rows = [
+    ['Tasks finished', x.tasks, y.tasks, said.tasks],
+    ['How long a task usually takes', x.med == null ? '—' : dur(x.med), y.med == null ? '—' : dur(y.med), said.med],
+    ['Commits landed', x.commits, y.commits, said.commits],
+    ['Share of tasks that fixed problems', x.fix == null ? '—' : pct(x.fix), y.fix == null ? '—' : pct(y.fix), said.fix],
+    ['Changes to how your AI works', x.changes, y.changes, said.changes],
+  ];
+  const onlyList = (items, n, cls) => items.length ? h('div', {class: 'only'}, h('h3', {}, 'Only on ', N(n, cls)),
+    h('ul', {class: 'mini'}, items.slice(0, 8).map(c => h('li', {}, h('b', {}, (c.files || []).join(', ') || c.subject), ' · ', soft(c.subject), ' · ', h('span', {class: 'muted'}, fmtD(c.date)))))) : null;
+
+  const pickB = e => openBranchMenu({mode: 'compare', from: e.currentTarget, pick: 'b'});
+  const pickA = e => openBranchMenu({mode: 'compare', from: e.currentTarget, pick: 'a'});
+  const swap = () => go('#/p/' + pid + '/compare?a=' + encodeURIComponent(b) + '&b=' + encodeURIComponent(a));
+  const main = h('div', {class: 'wrap fade-in'},
+    h('div', {class: 'zone', id: 'cmp', style: {'--zc': 'var(--z1)'}},
+      h('a', {class: 'btn ghost small cmp-back', href: '#/p/' + pid + '?ref=' + encodeURIComponent(a)}, icon('back'), 'Back to the dashboard'),
+      h('span', {class: 'eyebrow'}, A.project.name + ' · comparing two branches'),
+      h('h1', {class: 'cmp-h'}, 'Which branch is doing better?'),
+      h('div', {class: 'cmp-pair'},
+        h('button', {class: 'cpick ca', type: 'button', onclick: pickA, 'aria-haspopup': 'dialog', title: 'Change ' + a}, h('small', {}, 'Yours'), h('span', {}, soft(a))),
+        h('button', {class: 'cswap', type: 'button', onclick: swap, 'aria-label': 'Swap the two branches', title: 'Swap'}, icon('swap')),
+        h('button', {class: 'cpick cb', type: 'button', onclick: pickB, 'aria-haspopup': 'dialog', title: 'Change ' + b}, h('small', {}, 'Compared with'), h('span', {}, soft(b)))),
+      h('div', {class: 'seg', role: 'group', 'aria-label': 'Period', style: {marginTop: '18px'}}, CWIN.map(([d, l]) => h('button', {type: 'button', 'aria-pressed': String(win === d),
+        onclick: () => { S.cwin = d; drawCompare(A, Bd, diff); }}, l))),
+      auto && win !== 42 && a !== b ? h('p', {class: 'small muted', style: {margin: '10px 0 0'}}, 'Showing ' + (win ? 'the last 3 months' : 'all time') + ' because the last 6 weeks' + (win ? '' : ' and 3 months') + ' had too few finished tasks to compare.') : null,
+      a === b ? h('div', {class: 'banner', style: {marginTop: '18px'}}, h('span', {}, 'Both sides are the same branch. Pick another one to compare with.'),
+        h('button', {class: 'btn dark small', type: 'button', onclick: pickB}, 'Pick a branch')) : null,
+      a === b ? null : h('p', {class: 'verdict-big' + (/^(Too early|Neither|No clear|Mixed)/.test(verdict[0]) ? ' neutral' : '')}, h('span', {class: 'vk'}, 'In short'), h('span', {}, verdict)),
+      thin && Math.max(x.tasks, y.tasks) >= need ? h('p', {class: 'small muted', style: {margin: '-6px 0 18px'}}, 'Few finished tasks with a known start (' + x.nCyc + ' and ' + y.nCyc + '), so treat the time per task as a rough guide.') : null,
+      h('div', {class: 'table-scroll'}, h('table', {class: 'ctable'},
+        h('thead', {}, h('tr', {}, h('th', {}, 'What we measured'), h('th', {class: 'ca'}, h('span', {title: a}, 'Yours')), h('th', {class: 'cb'}, h('span', {title: b}, nB.length > 22 ? nB.slice(0, 20) + '…' : nB)), h('th', {}, 'In short'))),
+        h('tbody', {}, rows.map(([m, v1, v2, s]) => h('tr', {}, h('td', {}, m), h('td', {class: 'num ca'}, String(v1)), h('td', {class: 'num cb'}, String(v2)), h('td', {class: 'said'}, s)))))),
+      h('div', {class: 'onlys'}, onlyList(diff.b_only, nB, 'cb'), onlyList(diff.a_only, nA, 'ca')),
+      h('p', {class: 'foot'}, (win ? 'Tasks merged in the ' + (win === 42 ? 'last 6 weeks' : 'last 3 months') + ' up to ' + fmtD(A.today) : 'Every task in each branch’s history') + ', counted on each branch’s own history. ',
+        'Your prompts and AI cost belong to the whole project, not to one branch, so they would be the same on both and aren’t shown. ',
+        'A task is a merged pull request or branch; its time runs from its first commit to the merge.')));
+  mount(h('div', {class: 'dash' + (S.folded ? ' folded' : '') + (S.sideOpen ? ' m-open' : '')}, sidePanel(A, 'compare'), h('div', {class: 'dash-main'}, main)));
+}
+
+// Draw the dashboard or comparison frame around the page content.
+function dashFrame(D, ...content) {
+  return h('div', {class: 'dash' + (S.folded ? ' folded' : '') + (S.sideOpen ? ' m-open' : '')}, sidePanel(D, 'dash'), h('div', {class: 'dash-main'}, content));
 }
 
 // ------------------------------------------------------------------ 1. welcome
@@ -263,6 +646,8 @@ async function viewWelcome() {
   const hint = h('span', {class: 'small muted', 'aria-live': 'polite'});
   const sync = () => {
     cta.disabled = !S.picked.size;
+    // "Untick all" only makes sense while something is ticked.
+    document.querySelectorAll('.untick').forEach(b => { b.style.display = S.picked.size ? '' : 'none'; });
     hint.textContent = S.picked.size ? 'VCA will read ' + list([...S.picked].map(a => AGENT[a].name)) + ' history on this computer.' : 'Pick at least one agent to continue.';
   };
   const card = a => {
@@ -292,8 +677,9 @@ async function viewWelcome() {
 
   function pickNote() {
     const found = S.agents.filter(a => a.found && !a.soon);
-    const clear = h('button', {class: 'btn link tiny', type: 'button', onclick: () => {
-      S.picked.clear(); document.querySelectorAll('.agent[aria-pressed]').forEach(b => b.setAttribute('aria-pressed', 'false')); sync(); }}, 'Untick all');
+    const clear = h('button', {class: 'btn link tiny untick', type: 'button', style: {display: S.picked.size ? '' : 'none'}, onclick: () => {
+      S.picked.clear(); document.querySelectorAll('.agent[aria-pressed]').forEach(b => b.setAttribute('aria-pressed', 'false')); sync();
+      const first = document.querySelector('.agent:not([disabled])'); if (first) first.focus({preventScroll: true}); }}, 'Untick all');
     if (S.pickedFrom === 'saved') return h('div', {class: 'pick-note'},
       h('p', {}, h('b', {}, 'These are the agents you picked last time. '), 'Change them any time.'), clear);
     if (!found.length) return h('div', {class: 'pick-note'},
@@ -317,7 +703,7 @@ async function viewWelcome() {
           h('li', {}, h('span', {class: 'ic'}, '②'), h('span', {}, h('b', {}, 'Choose a project. '), 'We list every folder your agents worked in.')),
           h('li', {}, h('span', {class: 'ic'}, '③'), h('span', {}, h('b', {}, 'See each change on a timeline. '), 'Click it to compare the six weeks before and after.')),
           h('li', {}, h('span', {class: 'ic'}, '🔒'), h('span', {}, h('b', {}, 'Private by design. '), 'Runs on this computer only. Prompts and code are never read into the page, never uploaded.')))),
-      h('section', {class: 'card pad', 'aria-labelledby': 'pick-title', style: {boxShadow: 'var(--shadow)'}},
+      h('section', {class: 'card pad pick-card', 'aria-labelledby': 'pick-title'},
         h('h2', {id: 'pick-title', style: {fontSize: '24px'}}, 'Which AI agents do you use?'),
         pickNote(),
         h('div', {class: 'agents'}, S.agents.map(card)),
@@ -373,7 +759,7 @@ async function viewScan() {
     h('div', {}, h('b', {style: {fontSize: '18px'}}, 'Found ' + plural(result.projects.length, 'folder') + '.'),
       h('div', {class: 'muted'}, ready + ' of them ' + (ready === 1 ? 'is a project' : 'are projects') + ' with git history, ready to track.')),
     h('button', {class: 'btn primary', type: 'button', onclick: () => go('#/projects')}, 'Choose a project →')));
-  $('.btn.primary', summary).focus();
+  $('.btn.primary', summary).focus({preventScroll: true});
 }
 
 async function ensureScan() {
@@ -467,12 +853,17 @@ async function viewDashboard(id, ref) {
     begin(1);
     if (S.loadingId !== id) { S.branches = await api('/api/branches/' + id); S.loadingId = id; S.sel = null; S.open = null; S.prov = 'all'; S.day = null; S.anchor = null; S.showWait = false; }
     done(1);
+    const before = S.data && S.data.project.id === id ? S.ref : null;
     S.ref = ref || S.branches.suggested;
-    begin(2); S.data = await api('/api/analyze', {project: id, ref: S.ref}); done(2);
+    begin(2);
+    try { S.data = await api('/api/analyze', {project: id, ref: S.ref}); }
+    catch (e) { if (!thin(e)) throw e; const back = before && before !== S.ref ? before : null; if (back) S.ref = back; return mount(thinBranch(id, ref || S.ref, back, 'switch')); }
+    done(2);
   } catch (e) {
     return mount(h('div', {class: 'wrap narrow'}, errorBox(e), h('p', {}, h('a', {href: '#/projects'}, '← Back to your projects'))));
   }
   drawDashboard();
+  if (S.menuAfter) { const mode = S.menuAfter; S.menuAfter = null; requestAnimationFrame(() => openBranchMenu({mode})); return; }
   if (!store.get('tourDone', false) && S.data.events.length) setTimeout(startTour, 450);
 }
 
@@ -482,34 +873,28 @@ function drawDashboard() {
     const full = E.map((e, i) => [e, i]).filter(([e]) => e.window.after_days_observed >= e.window.days);
     S.sel = E.length ? (full.length ? full[full.length - 1][1] : E.length - 1) : null;
   }
-  // crumbs: project + branch
-  const sel = h('select', {class: 'select', 'aria-label': 'Branch', onchange: e => go('#/p/' + D.project.id + '?ref=' + encodeURIComponent(e.target.value))},
-    S.branches.branches.map(b => h('option', {value: b.ref, selected: b.ref === S.ref ? true : null},
-      b.ref + (b.changes ? '  ·  ' + plural(b.changes, 'change') : ''))));
-  if (!S.branches.branches.some(b => b.ref === S.ref)) sel.prepend(h('option', {value: S.ref, selected: true}, S.ref));
-  const crumb = h('span', {class: 'crumb'}, h('span', {}, 'Project'), h('b', {}, D.project.name), h('a', {href: '#/projects', class: 'tiny'}, 'Switch'), sel);
-
-  const used = Object.entries(D.ai.sessions).filter(([, n]) => n > 0).map(([a]) => a);
   const banner = (!E.length || (S.branches.suggested !== S.ref && (S.branches.branches.find(b => b.ref === S.branches.suggested) || {}).changes > E.length))
     ? h('div', {class: 'banner'}, h('span', {}, E.length ? 'Another branch has more changes to your AI setup: ' : 'This branch has no changes to your AI setup yet. ',
       h('b', {}, S.branches.suggested), ' has ' + plural((S.branches.branches.find(b => b.ref === S.branches.suggested) || {}).changes || 0, 'change') + '.'),
       S.branches.suggested !== S.ref ? h('a', {class: 'btn dark small', href: '#/p/' + D.project.id + '?ref=' + encodeURIComponent(S.branches.suggested)}, 'Show that branch') : null)
     : null;
+  const used = Object.entries(D.ai.sessions).filter(([, n]) => n > 0).map(([a]) => a);
+  const recs = recSection(D, E, used);
 
-  mount(h('div', {class: 'wrap fade-in'}, banner,
-    h('div', {class: 'stage'}, projectNetwork(D), heroSection(D, E),
-      h('p', {class: 'stage-cap'}, S.net.total ? (S.net.per > 1 ? 'Each dot is about ' + S.net.per + ' of your ' + S.net.unit + 's' : 'Each dot is one of your ' + S.net.unit + 's') + ' on this project (' + S.net.total + ' in all), grouped by agent. Point at it to light up the links.'
-        : 'No agent sessions found for this project on this computer yet.')),
-    attentionSection(D, E),
-    pulseSection(D, E),
-    h('div', {class: 'sec-head', id: 'changes', style: {marginTop: '48px'}}, h('h2', {}, 'Changes to your AI setup, and what followed'),
+  mount(dashFrame(D, h('div', {class: 'wrap bands fade-in'}, banner ? h('div', {class: 'zin ztop'}, banner) : null,
+    zone(0, h('div', {class: 'stage'}, projectNetwork(D), heroSection(D, E),
+      h('p', {class: 'stage-cap'}, S.net.total ? (S.net.per > 1 ? 'Each dot is about ' + S.net.per + ' of your ' + S.net.unit + 's' : 'Each dot is one of your ' + S.net.unit + 's') + ' on this project (' + S.net.total + ' in all), grouped by agent. Pick an agent in the side panel to turn it to the front.'
+        : 'No agent sessions found for this project on this computer yet.'))),
+    zone(1, attentionSection(D, E)),
+    zone(2, pulseSection(D, E)),
+    zone(3, h('div', {class: 'sec-head', id: 'changes'}, h('h2', {}, 'Changes to your AI setup, and what followed'),
       h('p', {class: 'muted small'}, 'Week by week since ' + fmtD(D.source.first_day, {month: 'short', year: 'numeric'}) + '. Each number is a commit that changed how your agents work; click one to compare the 6 weeks before and after.')),
-    E.length ? [chartSection(D, E, W, used), detailSection(D, E)] : emptySection(D),
-    recSection(D, E, used),
-    h('p', {class: 'foot'}, 'Everything on this page was computed on this computer from the git history of ', h('b', {}, D.project.ref), ' (', D.source.head, ') and the AI history of ',
+      E.length ? [chartSection(D, E, W, used), detailSection(D, E)] : emptySection(D)),
+    recs ? zone(4, recs) : null,
+    h('div', {class: 'zin'}, h('p', {class: 'foot'}, 'Everything on this page was computed on this computer from the git history of ', h('b', {}, D.project.ref), ' (', D.source.head, ') and the AI history of ',
       list(D.ai.scanned_agents.map(a => AGENT[a].name)) || 'no agents', '. ', D.ai.first_day ? 'AI history for this project starts ' + fmtD(D.ai.first_day) + '; earlier weeks show “no record”, not zero. ' : '',
-      'A change is judged only with at least ' + D.rules.min_n + ' finished tasks on each side and no other change within ' + D.rules.confound_days + ' days.')));
-  setCrumbs(crumb);
+      'A change is judged only with at least ' + D.rules.min_n + ' finished tasks on each side and no other change within ' + D.rules.confound_days + ' days.')))));
+  watchZones();
 }
 
 function nextVerdict(D, E) {
@@ -545,7 +930,7 @@ function heroSection(D, E) {
     h('div', {style: {flex: '1 1 560px', minWidth: 0}},
       h('span', {class: 'eyebrow'}, D.project.name + ' · ' + fmtD(D.source.first_day, {month: 'short', year: 'numeric'}) + ' – ' + fmtD(D.source.last_day, {month: 'short', year: 'numeric'})),
       h('h1', {}, 'Did your AI setup changes help you deliver more?'),
-      h('p', {class: 'answer'}, answer)),
+      h('p', {class: 'answer'}, answer), builtBy(D)),
     h('div', {class: 'kpis'},
       h('div', {class: 'kpi'}, h('div', {class: 'v num'}, String(E.length)), h('div', {class: 'l'}, 'changes to your AI setup')),
       h('div', {class: 'kpi'}, h('div', {class: 'v num'}, String(J.length)), h('div', {class: 'l'}, 'can be judged so far')),
@@ -568,7 +953,6 @@ function chartSection(D, E, W, used) {
   let series, max = 1, ticks, legend, note, fmt;
   // Agents with real token counts on this project: the only ones worth a filter or a colour key.
   const tokAgents = used.filter(a => (D.ai.weekly[a] || []).some(v => v > 0));
-  if (S.prov !== 'all' && !tokAgents.includes(S.prov)) S.prov = 'all';
   if (S.metric === 'work') {
     series = W.map(w => [[w.defect + w.rework, CLS.defect[1]], [w.feature, CLS.feature[1]], [w.chore, CLS.chore[1]], [w.unclassified, CLS.unclassified[1]]]);
     max = Math.max(10, Math.ceil(Math.max(...W.map(w => w.feature + w.defect + w.rework + w.chore + w.unclassified)) / 10) * 10);
@@ -591,7 +975,7 @@ function chartSection(D, E, W, used) {
     note = 'Unlabelled commits are left out of the share.'; fmt = w => { const l = w.feature + w.defect + w.rework + w.chore; return l ? pct((w.defect + w.rework) / l) + ' fixes' : 'nothing labelled'; };
   } else {
     const keys = S.prov === 'all' ? Object.keys(D.ai.weekly) : [S.prov];
-    series = W.map((_, i) => keys.map(k => [D.ai.weekly[k][i], AGENT[k].c]));
+    series = W.map((_, i) => keys.map(k => [D.ai.weekly[k] ? D.ai.weekly[k][i] : 0, AGENT[k].c]));
     max = Math.max(1, ...aiSeries(D)); const step = Math.pow(10, Math.floor(Math.log10(max))); max = Math.ceil(max / step) * step;
     ticks = [0, max / 2, max].map(v => [v / max, kTok(v)]);
     legend = tokAgents.map(a => [AGENT[a].name, AGENT[a].c]);
@@ -623,8 +1007,8 @@ function chartSection(D, E, W, used) {
     h('div', {class: 'controls'},
       h('div', {class: 'seg', role: 'tablist', 'aria-label': 'What to show'}, M.map(([id, label]) => h('button', {role: 'tab', type: 'button', 'aria-selected': String(S.metric === id),
         onclick: () => { S.metric = id; drawDashboard(); requestAnimationFrame(() => { const b = document.querySelector('.seg [aria-selected="true"]'); b && b.focus({preventScroll: true}); }); }}, label))),
-      S.metric === 'ai' && tokAgents.length > 1 ? h('div', {class: 'pills', role: 'group', 'aria-label': 'Which AI'}, [['all', 'All agents'], ...tokAgents.map(a => [a, AGENT[a].name])].map(([id, label]) =>
-        h('button', {class: 'pill', type: 'button', 'aria-pressed': String(S.prov === id), onclick: () => { S.prov = id; drawDashboard(); }},
+      S.metric === 'ai' && (tokAgents.length > 1 || S.prov !== 'all') ? h('div', {class: 'pills', role: 'group', 'aria-label': 'Which AI'}, [['all', 'All agents'], ...[...new Set([...tokAgents, ...(S.prov !== 'all' ? [S.prov] : [])])].map(a => [a, AGENT[a].name])].map(([id, label]) =>
+        h('button', {class: 'pill', type: 'button', 'aria-pressed': String(S.prov === id), onclick: () => setAgent(id)},
           id !== 'all' ? h('i', {style: {background: AGENT[id].c}}) : null, label))) : null),
     h('div', {class: 'chart', style: {'--plot-top': top + 'px'}, role: 'group', 'aria-label': M.find(m => m[0] === S.metric)[1] + ' per week, with ' + plural(E.length, 'change') + ' to the AI setup marked as numbered flags'},
       ticks.map(([f, label]) => h('div', {class: 'tick-line', style: {bottom: 'calc(26px + (100% - ' + (top + 26) + 'px) * ' + f.toFixed(3) + ')', borderColor: f === 0 ? 'transparent' : null}}, h('span', {}, label))),
@@ -742,6 +1126,20 @@ function recSection(D, E, used) {
       r.pf ? h('a', {class: 'btn primary small', href: PACEFLOW_URL, target: '_blank', rel: 'noopener'}, 'Learn about Paceflow ↗') : null))));
 }
 
+// A branch with too little history to measure: say so plainly and offer a way on, never a bare error.
+const thin = e => e && e.status === 422;
+function thinBranch(id, ref, back, mode) {
+  const nb = short(ref);
+  return h('div', {class: 'wrap narrow fade-in'}, h('div', {class: 'card pad thin', role: 'status'},
+    h('span', {class: 'eyebrow'}, mode === 'compare' ? 'Can’t compare this branch yet' : 'Nothing to show for this branch yet'),
+    h('h2', {}, h('span', {class: 'thin-ref'}, soft(nb)), ' doesn’t have enough history yet'),
+    h('p', {class: 'muted'}, 'VCA measures finished work: commits that landed and tasks that were merged. This branch has too little of either to say anything about it, so there are no numbers to show.'),
+    h('div', {class: 'thin-btns'},
+      back ? h('button', {class: 'btn primary', type: 'button', onclick: () => go('#/p/' + id + '?ref=' + encodeURIComponent(back))}, 'Back to ' + short(back)) : null,
+      back ? h('button', {class: 'btn ghost', type: 'button', onclick: () => { S.menuAfter = mode === 'compare' ? 'compare' : 'switch'; go('#/p/' + id + '?ref=' + encodeURIComponent(back)); }},
+        mode === 'compare' ? 'Compare with another branch' : 'Pick another branch')
+        : h('a', {class: 'btn ghost', href: '#/projects'}, 'Back to your projects'))));
+}
 function errorBox(e) {
   return h('div', {class: 'wrap narrow'}, h('div', {class: 'card pad', role: 'alert'},
     h('h2', {style: {fontSize: '22px'}}, 'Something went wrong'), h('p', {class: 'muted'}, e.message || String(e)),
@@ -753,9 +1151,10 @@ const WINDOWS = [7, 14, 28, 90];
 const usd = v => v >= 100 ? '$' + Math.round(v).toLocaleString('en-US') : '$' + v.toFixed(2);
 const sumBy = (rows, k) => rows.reduce((s, r) => s + r[k], 0);
 function dayRange(end, n) { const e = dt(end).getTime(); return Array.from({length: n}, (_, i) => iso(e - (n - 1 - i) * DAY)); }
-function dayRow(D, d) {
+function dayRow(D, d, agent) {
   const g = D.days[d] || {}, a = D.daily_ai[d] || {}, by = a.prompts || {};
-  return {d, commits: g.commits || 0, tasks: g.tasks || 0, prompts: Object.values(by).reduce((s, v) => s + v, 0), by,
+  const prompts = agent && agent !== 'all' ? by[agent] || 0 : Object.values(by).reduce((s, v) => s + v, 0);
+  return {d, commits: g.commits || 0, tasks: g.tasks || 0, prompts, by,
     tok: a.tok || 0, cost: a.cost || 0, unpriced: a.unpriced || 0, sessions: a.sessions || 0};
 }
 const active = r => r.commits || r.tasks || r.prompts || r.tok;
@@ -763,10 +1162,10 @@ function lastActiveDay(D) {
   const ds = [...Object.keys(D.days), ...Object.keys(D.daily_ai)].filter(d => d <= D.today).sort();
   return ds.length ? ds[ds.length - 1] : null;
 }
-function pulse(D) {
+function pulse(D, agent) {
   const n = S.win, end = S.anchor || D.today;
-  const cur = dayRange(end, n).map(d => dayRow(D, d));
-  const prev = dayRange(iso(dt(end).getTime() - n * DAY), n).map(d => dayRow(D, d));
+  const cur = dayRange(end, n).map(d => dayRow(D, d, agent));
+  const prev = dayRange(iso(dt(end).getTime() - n * DAY), n).map(d => dayRow(D, d, agent));
   return {n, end, cur, prev, partial: end === D.today};
 }
 // Complete days only: today is still going, so it would drag every average down.
@@ -893,21 +1292,27 @@ const PMETRIC = {
 };
 
 function pulseSection(D, E) {
-  const P = pulse(D), cur = P.cur, prev = P.prev, n = P.n;
+  const P = pulse(D, S.prov), cur = P.cur, prev = P.prev, n = P.n, who = S.prov !== 'all' && AGENT[S.prov] ? AGENT[S.prov].name : null;
   const lastAct = lastActiveDay(D), empty = !cur.some(active);
   if (S.day && !cur.some(r => r.d === S.day)) S.day = null;
   if (!S.day) { const a = [...cur].reverse().find(active); S.day = a ? a.d : cur[cur.length - 1].d; }
   const unpriced = sumBy(cur, 'unpriced'), tokAll = sumBy(cur, 'tok'), cost = sumBy(cur, 'cost');
   const W = waiting(D), inv = involvement(D, P);
   const tasks = sumBy(cur, 'tasks');
-  const tile = (label, value, sub, chip, sp) => h('div', {class: 'ptile'}, h('div', {class: 'pl'}, label), h('div', {class: 'pv num'}, value), chip, sp, sub ? h('div', {class: 'ps'}, sub) : null);
+  // Each figure is also the switch for the chart below, so no metric is listed twice.
+  const picked = k => S.pmetric === k || (k === 'cost' && S.pmetric === 'tok');
+  const tile = (label, value, sub, chip, key) => key
+    ? h('button', {class: 'ptile pick', type: 'button', 'aria-pressed': String(picked(key)), style: {'--mc': PMETRIC[key].c}, title: 'Show ' + label.toLowerCase() + ' per day in the chart',
+        onclick: () => { if (!picked(key)) { S.pmetric = key; drawDashboard(); } }},
+        h('div', {class: 'pl'}, label), h('div', {class: 'pv num'}, value), chip, sub ? h('div', {class: 'ps'}, sub) : null)
+    : h('div', {class: 'ptile'}, h('div', {class: 'pl'}, label), h('div', {class: 'pv num'}, value), chip, sub ? h('div', {class: 'ps'}, sub) : null);
   const workedDays = cur.filter(r => r.prompts > 0).length, workedPrev = prev.filter(r => r.prompts > 0).length;
   const tiles = h('div', {class: 'ptiles'},
-    tile('Tasks finished', String(tasks), 'Merged pull requests and branches', deltaChip(tasks, sumBy(prev, 'tasks'), true, n), spark(cur.map(r => r.tasks), 'var(--s-tasks)')),
-    tile('Commits landed', String(sumBy(cur, 'commits')), 'On ' + D.project.ref, deltaChip(sumBy(cur, 'commits'), sumBy(prev, 'commits'), true, n), spark(cur.map(r => r.commits), 'var(--s-commits)')),
-    tile('Your prompts', String(sumBy(cur, 'prompts')), 'On ' + workedDays + ' of ' + n + ' days', deltaChip(sumBy(cur, 'prompts'), sumBy(prev, 'prompts'), null, n), spark(cur.map(r => r.prompts), 'var(--s-prompts)')),
-    tile('AI cost', (unpriced ? '≥' : '') + usd(cost), (tasks ? '≈' + usd(cost / tasks) + ' per finished task. ' : '') + 'At list prices' + (unpriced ? '; ' + pct(unpriced / tokAll) + ' of tokens unpriced' : ''),
-      deltaChip(cost, sumBy(prev, 'cost'), false, n), spark(cur.map(r => r.cost), 'var(--s-cost)')),
+    tile('Tasks finished', String(tasks), 'Merged pull requests and branches', deltaChip(tasks, sumBy(prev, 'tasks'), true, n), 'tasks'),
+    tile('Commits landed', String(sumBy(cur, 'commits')), 'On ' + D.project.ref, deltaChip(sumBy(cur, 'commits'), sumBy(prev, 'commits'), true, n), 'commits'),
+    tile(who ? 'Your prompts to ' + who : 'Your prompts', String(sumBy(cur, 'prompts')), 'On ' + workedDays + ' of ' + n + ' days', deltaChip(sumBy(cur, 'prompts'), sumBy(prev, 'prompts'), null, n), 'prompts'),
+    tile('AI cost', (unpriced ? '≥' : '') + usd(cost), (tasks ? '≈' + usd(cost / tasks) + ' per finished task. ' : '') + kTok(tokAll) + ' tokens at list prices' + (unpriced ? '; ' + pct(unpriced / tokAll) + ' unpriced' : ''),
+      deltaChip(cost, sumBy(prev, 'cost'), false, n), 'cost'),
     tile('Waiting work', String(W.stuck.length + W.moving.length), ['Branches not merged into ' + D.wip_base + ': ' + W.moving.length + ' moving, ' + W.stuck.length + ' stopped 5+ days' + (W.old.length ? ', and ' + W.old.length + ' older than 60 days' : '') + '. ',
       W.all.length ? h('button', {class: 'btn link no-print', type: 'button', style: {fontSize: '12px'}, onclick: () => { if (S.showWait) { S.showWait = false; drawDashboard(); } else showWaiting(); }}, S.showWait ? 'Hide the list' : 'Show the list') : null], null, null));
 
@@ -933,13 +1338,10 @@ function pulseSection(D, E) {
   const day = h('aside', {class: 'dday', 'aria-live': 'polite'},
     h('div', {class: 'tiny muted', style: {fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase'}}, S.day === D.today ? 'Today, so far' : 'Day detail'),
     h('h3', {}, fmtD(S.day, {weekday: 'long', day: 'numeric', month: 'long'})),
-    h('dl', {class: 'dstats'},
-      h('div', {}, h('dt', {}, 'Tasks finished'), h('dd', {class: 'num'}, String(r.tasks))),
-      h('div', {}, h('dt', {}, 'Commits'), h('dd', {class: 'num'}, String(r.commits))),
-      h('div', {}, h('dt', {}, 'Your prompts'), h('dd', {class: 'num'}, String(r.prompts))),
-      h('div', {}, h('dt', {}, 'Agent sessions'), h('dd', {class: 'num'}, String(r.sessions))),
-      h('div', {}, h('dt', {}, 'AI cost'), h('dd', {class: 'num'}, r.cost || r.unpriced ? (r.unpriced ? '≥' : '') + usd(r.cost) : '$0')),
-      h('div', {}, h('dt', {}, 'AI tokens'), h('dd', {class: 'num'}, r.tok ? kTok(r.tok) : '0'))),
+    active(r) ? h('p', {class: 'dsum'},
+      r.prompts ? [h('b', {}, plural(r.prompts, 'prompt')), ' from you in ', h('b', {}, plural(r.sessions, 'agent session')), ', '] : (r.sessions ? [h('b', {}, plural(r.sessions, 'agent session')), ', '] : null),
+      r.cost || r.unpriced ? [h('b', {}, (r.unpriced ? '≥' : '') + usd(r.cost)), ' of AI use (' + kTok(r.tok) + ' tokens). '] : (r.prompts || r.sessions ? 'no AI cost recorded. ' : null),
+      h('b', {}, plural(r.commits, 'commit')), ' landed and ', h('b', {}, plural(r.tasks, 'task')), ' finished.') : null,
     Object.keys(r.by).length > 1 ? h('p', {class: 'tiny muted', style: {margin: '0 0 10px'}}, 'Prompts by agent: ' + Object.entries(r.by).map(([a, v]) => AGENT[a].name + ' ' + v).join(', ') + '.') : null,
     evDay.map(([e, j]) => h('button', {class: 'dchange', type: 'button', onclick: () => { S.sel = j; drawDashboard(); jump('#detail'); }}, h('span', {class: 'n'}, String(j + 1)), h('span', {}, 'AI-setup change: ', soft(e.subject)))),
     done.length ? [h('h4', {}, 'Finished that day'), h('ul', {class: 'mini'}, done.map(t => h('li', {}, h('b', {}, t.id), ' ', h('span', {class: 'muted'}, soft(t.title)))))]
@@ -962,7 +1364,8 @@ function pulseSection(D, E) {
   return h('section', {class: 'card pad pulse', id: 'pulse', 'aria-labelledby': 'pulse-title'},
     h('div', {class: 'controls'},
       h('div', {}, h('h2', {id: 'pulse-title'}, 'How it’s going'),
-        h('p', {class: 'small muted', style: {margin: '4px 0 0'}}, (S.anchor ? 'The ' + n + ' days up to ' + fmtD(P.end) : 'The last ' + n + ' days') + ', compared with the ' + n + ' days before.')),
+        h('p', {class: 'small muted', style: {margin: '4px 0 0'}}, (S.anchor ? 'The ' + n + ' days up to ' + fmtD(P.end) : 'The last ' + n + ' days') + ', compared with the ' + n + ' days before.' +
+          (who ? ' Prompts count only ' + who + '; tasks, commits, tokens and cost count every agent.' : ''))),
       h('div', {class: 'row'},
         h('div', {class: 'seg', role: 'group', 'aria-label': 'Period'}, WINDOWS.map(w => h('button', {type: 'button', 'aria-pressed': String(S.win === w),
           onclick: () => { S.win = w; store.set('win', w); drawDashboard(); }}, w + ' days'))),
@@ -973,10 +1376,12 @@ function pulseSection(D, E) {
     tiles,
     h('div', {class: 'pgrid'},
       h('div', {style: {minWidth: 0}},
-        h('div', {class: 'seg', role: 'tablist', 'aria-label': 'What the daily chart shows', style: {marginBottom: '14px'}}, Object.entries(PMETRIC).map(([k, m]) =>
-          h('button', {role: 'tab', type: 'button', 'aria-selected': String(S.pmetric === k), onclick: () => { S.pmetric = k; drawDashboard(); }}, m.l))),
+        h('div', {class: 'pchart-h'}, h('h3', {}, h('i', {style: {background: M.c}}), M.l + ' per day'),
+          S.pmetric === 'cost' || S.pmetric === 'tok' ? h('div', {class: 'seg small', role: 'group', 'aria-label': 'Show AI use as'}, [['cost', 'Cost'], ['tok', 'Tokens']].map(([k, l]) =>
+            h('button', {type: 'button', 'aria-pressed': String(S.pmetric === k), onclick: () => { S.pmetric = k; drawDashboard(); }}, l))) : null,
+          h('span', {class: 'tiny muted pchart-hint'}, 'Click a figure above to chart it, and a day for its details.')),
         chart,
-        h('div', {class: 'legend', style: {marginTop: '14px'}}, h('span', {}, h('i', {style: {background: M.c}}), M.l + ' per day'),
+        h('div', {class: 'legend', style: {marginTop: '14px'}},
           h('span', {}, h('i', {class: 'yk'}), 'A day you prompted an agent'),
           evIn.length ? h('span', {}, h('i', {class: 'fk'}), 'Numbered: a change to your AI setup') : null),
         S.pmetric === 'cost' ? h('p', {class: 'tiny muted', style: {margin: '8px 0 0'}}, 'Estimated from token counts at list prices as of ' + D.prices.as_of + '. Your plan or subscription may bill differently. Cursor records no tokens, so it has no cost here.') : null,
@@ -1029,6 +1434,7 @@ $('#guide').addEventListener('click', e => { if (e.target.closest('[data-close]'
 // ------------------------------------------------------------------ tour
 const TOUR = [
   ['#answer', 'The answer, first', 'This is VCA’s honest answer for this project, and when you can expect the next verdict.'],
+  ['.side', 'Agents and branches', 'Pick an agent to turn the network towards it and count only its prompts. Switch to another branch, or compare two branches to see which is doing better.'],
   ['#attention', 'What needs you', 'What to act on next, worked out from your data: stuck work, quiet days, unusual costs, and changes still being measured.'],
   ['#pulse', 'How it’s going', 'The last weeks day by day, compared with the weeks before. Pick a period, switch what the chart shows, and click a day for its details.'],
   ['#chart-card', 'Your project, week by week', 'Each bar is a week of work. Switch what it shows with the tabs: work, tasks, time, fixes or AI activity.'],
