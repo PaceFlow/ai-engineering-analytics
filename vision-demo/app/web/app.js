@@ -12,7 +12,7 @@ function h(tag, attrs, ...kids) {
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null || v === false) continue;
     if (k === 'class') el.className = v;
-    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k === 'style' && typeof v === 'object') for (const [p, x] of Object.entries(v)) { if (p.startsWith('--')) el.style.setProperty(p, x); else el.style[p] = x; }
     else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
     else if (k === 'text') el.textContent = v;
     else el.setAttribute(k, v === true ? '' : String(v));
@@ -48,13 +48,13 @@ const ago = s => { if (!s) return 'never'; const n = Math.round((dt(localToday()
 const list = a => a.length > 1 ? a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1] : (a[0] || '');
 
 const AGENT = {
-  claude: {name: 'Claude Code', c: 'var(--claude)', hex: '#d97757', i: 'C'},
-  codex: {name: 'Codex', c: 'var(--codex)', hex: '#4b5563', i: 'X'},
-  cursor: {name: 'Cursor', c: 'var(--cursor)', hex: '#3d5bd9', i: 'Cu'},
-  opencode: {name: 'OpenCode', c: 'var(--opencode)', hex: '#0e9384', i: 'O'},
-  copilot: {name: 'GitHub Copilot', c: 'var(--copilot)', hex: '#8a909c', i: 'G'},
+  claude: {name: 'Claude Code', c: 'var(--claude)', i: 'C'},
+  codex: {name: 'Codex', c: 'var(--codex)', i: 'X'},
+  cursor: {name: 'Cursor', c: 'var(--cursor)', i: 'Cu'},
+  opencode: {name: 'OpenCode', c: 'var(--opencode)', i: 'O'},
+  copilot: {name: 'GitHub Copilot', c: 'var(--copilot)', i: 'G'},
 };
-const CLS = {feature: ['Feature', '#1f2937'], defect: ['Fix', '#e8590c'], rework: ['Fix', '#e8590c'], chore: ['Upkeep', '#a3a9b3'], unclassified: ['Unlabelled', '#dfe2e7']};
+const CLS = {feature: ['Feature', 'var(--feature)'], defect: ['Fix', 'var(--fix)'], rework: ['Fix', 'var(--fix)'], chore: ['Upkeep', 'var(--upkeep)'], unclassified: ['Unlabelled', 'var(--unlabelled)']};
 const VERDICT = {
   'Confounded': ['Overlaps another change', 'v-conf'],
   'Insufficient evidence': ['Too early to tell', 'v-thin'],
@@ -109,6 +109,88 @@ function setCrumbs(extra) {
   put(c, ...kids);
 }
 
+// ------------------------------------------------------------------ the 3D session network
+// Agent sessions as a slowly turning 3D network: a glowing hub per agent, a dot per session around it.
+// Links near the pointer light up. The numbers it draws are also written out in the page.
+let themeTick = 0;
+const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+function network({agents, perAgent, className, label, cx = 0.5, size = 0.6}) {
+  const cv = h('canvas', label ? {class: className, role: 'img', 'aria-label': label} : {class: className, 'aria-hidden': 'true'});
+  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const ring = agents.length > 1 ? 0.48 : 0;
+  const nodes = agents.map(([id], k) => { const a = k / agents.length * Math.PI * 2 + 0.5;
+    return {x: Math.cos(a) * ring, y: (rnd() - 0.5) * 0.5, z: Math.sin(a) * ring, hub: id}; });
+  agents.forEach(([, n], k) => { const c = nodes[k], m = perAgent(n);
+    for (let i = 0; i < m; i++) { const u = rnd() * 2 - 1, th = rnd() * Math.PI * 2, r = 0.18 + Math.pow(rnd(), 0.7) * 0.42, q = Math.sqrt(1 - u * u);
+      nodes.push({x: c.x + q * Math.cos(th) * r, y: c.y + u * r * 0.8, z: c.z + q * Math.sin(th) * r, of: k, ph: rnd() * 6.3}); } });
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let px = -1e4, py = -1e4, tx = 0, ty = 0, mx = 0, my = 0, tick = -1, col = {};
+  const t0 = performance.now();
+  // Draw only while the network is on screen; scrolled away, it rests until it comes back.
+  let onScreen = true, resting = false;
+  const io = new IntersectionObserver(es => { onScreen = es[es.length - 1].isIntersecting; if (onScreen && resting) { resting = false; requestAnimationFrame(frame); } });
+  io.observe(cv);
+  const stop = () => { cv.running = false; resting = false; removeEventListener('pointermove', onMove); io.disconnect(); };
+  const onMove = e => { if (!cv.isConnected) return stop(); const r = cv.getBoundingClientRect(); px = e.clientX - r.left; py = e.clientY - r.top;
+    const inside = px > 0 && py > 0 && px < r.width && py < r.height;
+    tx = inside ? px / r.width - 0.5 : 0; ty = inside ? py / r.height - 0.5 : 0; if (!inside) { px = py = -1e4; } };
+  const frame = now => {
+    if (!cv.isConnected) return stop();
+    if (!onScreen) { resting = true; return; }
+    if (tick !== themeTick) { tick = themeTick; col = {node: cssVar('--net-node'), link: cssVar('--net-link'), hot: cssVar('--net-hot'), label: cssVar('--net-label'),
+      agent: Object.fromEntries(agents.map(([id]) => [id, cssVar('--' + id) || cssVar('--accent')]))}; }
+    const w = cv.clientWidth, ht = cv.clientHeight, dpr = devicePixelRatio || 1;
+    if (!w || !ht) { requestAnimationFrame(frame); return; }
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(ht * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(ht * dpr); }
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, ht);
+    mx += (tx - mx) * 0.06; my += (ty - my) * 0.06;
+    const t = still ? 0 : (now - t0) / 1000, ry = t * 0.12 + mx * 1.6, rx = 0.28 + my * 0.9;
+    const R = Math.min(w * 0.5, ht) * size, ox = w * cx, oy = ht * 0.5, cy = Math.cos(ry), sy = Math.sin(ry), cxr = Math.cos(rx), sxr = Math.sin(rx);
+    const P = nodes.map(n => { const bob = n.ph != null ? Math.sin(t * 0.8 + n.ph) * 0.015 : 0;
+      const x = n.x * cy - n.z * sy, z1 = n.x * sy + n.z * cy, y = (n.y + bob) * cxr - z1 * sxr, z = (n.y + bob) * sxr + z1 * cxr, s = 2.6 / (2.6 + z);
+      return {x: ox + x * R * s, y: oy + y * R * s, s, z, n}; });
+    const lim = 40 + R * 0.12, hr = Math.min(80, R * 0.32), hot = new Set();
+    if (px > -1e3) P.map((p, i) => [(p.x - px) ** 2 + (p.y - py) ** 2, i]).filter(([d]) => d < hr * hr).sort((a, b) => a[0] - b[0]).slice(0, 10).forEach(([, i]) => hot.add(i));
+    P.forEach((p, i) => { p.i = i; });
+    for (let i = 0; i < P.length; i++) { const a = P[i];
+      for (let j = i + 1; j < P.length; j++) { const b = P[j], d = Math.hypot(a.x - b.x, a.y - b.y);
+        const tie = (a.n.hub && b.n.of === i) || (b.n.hub && a.n.of === j);
+        if (d < lim || (tie && d < lim * 2.4)) { const lit = hot.has(i) && hot.has(j);
+          g.globalAlpha = lit ? Math.max(0.5, 1 - d / (lim * 2.4)) : (tie ? 0.55 : 1 - d / lim);
+          g.strokeStyle = lit ? col.hot : col.link; g.lineWidth = lit ? 1.6 : 1;
+          g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); } } }
+    g.globalAlpha = 1;
+    P.slice().sort((a, b) => b.z - a.z).forEach(p => {
+      if (p.n.hub) { const c = col.agent[p.n.hub], r = 8 * p.s;
+        g.shadowColor = c; g.shadowBlur = 22; g.fillStyle = c; g.beginPath(); g.arc(p.x, p.y, r, 0, 6.3); g.fill(); g.shadowBlur = 0;
+        g.fillStyle = col.label; g.font = '600 13px Inter, "Segoe UI", sans-serif'; g.textAlign = 'center'; g.fillText(AGENT[p.n.hub].name, p.x, p.y - r - 9); }
+      else { const lit = hot.has(p.i); g.fillStyle = lit ? col.hot : col.node; g.globalAlpha = lit ? 1 : Math.min(1, 0.45 + 0.55 * (p.s - 0.7) / 0.6);
+        g.beginPath(); g.arc(p.x, p.y, (lit ? 3.6 : 2.3) * p.s, 0, 6.3); g.fill(); g.globalAlpha = 1; } });
+    requestAnimationFrame(frame);
+  };
+  cv.start = () => { if (cv.running) return; cv.running = true; io.observe(cv); addEventListener('pointermove', onMove, {passive: true}); requestAnimationFrame(frame); };
+  cv.start();
+  return cv;
+}
+// The dashboard redraws on every click; keep one network per project so it doesn't jump back to its start.
+// Each dot stands for a few of your prompts (sessions when no prompts were counted), grouped by agent.
+function projectNetwork(D) {
+  const key = D.project.id + '|' + D.project.ref;
+  if (S.net && S.net.key === key) { S.net.cv.start(); return S.net.cv; }
+  const prompts = {};
+  Object.values(D.daily_ai || {}).forEach(r => Object.entries(r.prompts || {}).forEach(([a, n]) => { prompts[a] = (prompts[a] || 0) + n; }));
+  const unit = Object.values(prompts).some(n => n > 0) ? 'prompt' : 'session';
+  const counts = unit === 'prompt' ? prompts : D.ai.sessions;
+  const used = Object.entries(counts).filter(([a, n]) => n > 0 && AGENT[a]).sort((a, b) => b[1] - a[1]);
+  const agents = used.length ? used : D.ai.scanned_agents.filter(a => AGENT[a]).map(a => [a, 0]);
+  const total = used.reduce((s, [, n]) => s + n, 0), per = Math.max(1, Math.ceil(total / 140));
+  const label = used.length ? 'Your ' + unit + 's on this project, by agent: ' + used.map(([a, n]) => AGENT[a].name + ' ' + n).join(', ') + '.' : 'No agent sessions found for this project.';
+  const cv = network({agents, className: 'net', label, cx: innerWidth > 900 ? 0.74 : 0.5, size: innerWidth > 900 ? 0.5 : 0.85,
+    perAgent: n => n ? Math.max(3, Math.round(n / per)) : 0});
+  S.net = {key, cv, total, per, unit};
+  return cv;
+}
+
 // ------------------------------------------------------------------ 1. welcome
 // Shown when git isn't installed: without it no folder can be read as a project.
 function gitBanner(redraw) {
@@ -158,6 +240,15 @@ function shortcutOffer() {
   return box;
 }
 
+// The agents found on this computer, as a small turning network (decoration: the list beside it says the same).
+function welcomeNetwork() {
+  const found = S.agents.filter(a => a.found && !a.soon && AGENT[a.id]);
+  const shown = found.length ? found : S.agents.filter(a => !a.soon && AGENT[a.id]);
+  return h('div', {class: 'net-panel'},
+    network({agents: shown.map(a => [a.id, 1]), perAgent: () => 14, className: 'net'}),
+    h('p', {class: 'net-cap'}, found.length ? 'The ' + (found.length === 1 ? 'agent' : found.length + ' agents') + ' found on this computer' : 'The agents VCA can read'));
+}
+
 async function viewWelcome() {
   if (!S.agents) {
     mount(h('div', {class: 'wrap'}, h('p', {class: 'muted'}, 'Checking this computer for coding agents…')));
@@ -188,7 +279,7 @@ async function viewWelcome() {
   const reqInput = h('input', {class: 'input', id: 'req', placeholder: 'e.g. Windsurf, Aider, Gemini CLI', autocomplete: 'off'});
   const reqOut = h('p', {class: 'small muted', 'aria-live': 'polite'});
   const request = h('details', {class: 'request'},
-    h('summary', {}, h('span', {class: 'q', style: {background: '#eef0f3', color: 'var(--ink)'}}, '+'), 'Using an agent that isn’t listed?'),
+    h('summary', {}, h('span', {class: 'q', style: {background: 'var(--surface-3)', color: 'var(--ink)'}}, '+'), 'Using an agent that isn’t listed?'),
     h('div', {class: 'field', style: {marginTop: '8px'}}, h('label', {for: 'req'}, 'Which agent should VCA support?'),
       h('div', {class: 'form-row', style: {marginTop: 0}}, reqInput,
         h('button', {class: 'btn dark small', type: 'button', onclick: () => {
@@ -220,6 +311,7 @@ async function viewWelcome() {
         h('span', {class: 'eyebrow'}, 'Welcome to VCA'),
         h('h1', {}, 'Is your AI setup making you ship faster?'),
         h('p', {class: 'lead'}, 'Every time you change how your AI works (AGENTS.md, CLAUDE.md, skills, rules), VCA shows what happened to your delivery afterwards. Honestly, including when it’s too early to tell.'),
+        welcomeNetwork(),
         h('ul', {class: 'promise'},
           h('li', {}, h('span', {class: 'ic'}, '①'), h('span', {}, h('b', {}, 'Pick your agents. '), 'VCA reads the history they already keep. Nothing to install in your editor.')),
           h('li', {}, h('span', {class: 'ic'}, '②'), h('span', {}, h('b', {}, 'Choose a project. '), 'We list every folder your agents worked in.')),
@@ -252,7 +344,7 @@ async function viewScan() {
     const icon = h('span', {class: 'wait', 'aria-hidden': 'true'});
     const text = h('span', {class: 'muted small'}, 'Waiting');
     const li = h('li', {class: 'scan-item'}, icon,
-      h('span', {class: 'mark', style: {display: 'inline-grid', placeItems: 'center', width: '34px', height: '34px', borderRadius: '9px', background: AGENT[a].c, color: '#fff', fontWeight: 800}}, AGENT[a].i),
+      h('span', {class: 'mark', style: {display: 'inline-grid', placeItems: 'center', width: '34px', height: '34px', borderRadius: '50%', background: AGENT[a].c, color: 'var(--on-agent)', fontWeight: 700}}, AGENT[a].i),
       h('span', {style: {flex: 1}}, h('b', {}, AGENT[a].name)), text);
     return {a, li, icon, text};
   });
@@ -305,7 +397,7 @@ async function viewProjects() {
   const isWin = /win/i.test(navigator.userAgentData ? navigator.userAgentData.platform : navigator.platform);
   const addInput = h('input', {class: 'input', id: 'add-path', placeholder: isWin ? 'C:\\Users\\you\\code\\my-project' : '/Users/you/code/my-project', autocomplete: 'off'});
   const add = h('details', {class: 'request', style: {marginTop: '20px'}},
-    h('summary', {}, h('span', {class: 'q', style: {background: '#eef0f3', color: 'var(--ink)'}}, '+'), 'Project not listed? Add a folder'),
+    h('summary', {}, h('span', {class: 'q', style: {background: 'var(--surface-3)', color: 'var(--ink)'}}, '+'), 'Project not listed? Add a folder'),
     h('div', {class: 'field', style: {marginTop: '8px'}}, h('label', {for: 'add-path'}, 'Folder of a git repository on this computer'),
       h('div', {class: 'form-row', style: {marginTop: 0}}, addInput,
         h('button', {class: 'btn dark small', type: 'button', onclick: async () => {
@@ -405,7 +497,9 @@ function drawDashboard() {
     : null;
 
   mount(h('div', {class: 'wrap fade-in'}, banner,
-    heroSection(D, E),
+    h('div', {class: 'stage'}, projectNetwork(D), heroSection(D, E),
+      h('p', {class: 'stage-cap'}, S.net.total ? (S.net.per > 1 ? 'Each dot is about ' + S.net.per + ' of your ' + S.net.unit + 's' : 'Each dot is one of your ' + S.net.unit + 's') + ' on this project (' + S.net.total + ' in all), grouped by agent. Point at it to light up the links.'
+        : 'No agent sessions found for this project on this computer yet.')),
     attentionSection(D, E),
     pulseSection(D, E),
     h('div', {class: 'sec-head', id: 'changes', style: {marginTop: '48px'}}, h('h2', {}, 'Changes to your AI setup, and what followed'),
@@ -447,7 +541,7 @@ function heroSection(D, E) {
       by('Followed by longer cycle time') && by('Followed by longer cycle time') + ' made tasks slower', by('No clear change') && by('No clear change') + ' had no clear effect'].filter(Boolean).join(', ') + '.';
   }
   const nv = nextVerdict(D, E);
-  return h('section', {class: 'dash-head', id: 'answer', style: {marginBottom: '28px'}},
+  return h('section', {class: 'dash-head', id: 'answer'},
     h('div', {style: {flex: '1 1 560px', minWidth: 0}},
       h('span', {class: 'eyebrow'}, D.project.name + ' · ' + fmtD(D.source.first_day, {month: 'short', year: 'numeric'}) + ' – ' + fmtD(D.source.last_day, {month: 'short', year: 'numeric'})),
       h('h1', {}, 'Did your AI setup changes help you deliver more?'),
@@ -483,13 +577,13 @@ function chartSection(D, E, W, used) {
     note = 'Commits that landed each week, by the kind of work their message describes.';
     fmt = w => (w.feature + w.defect + w.rework + w.chore + w.unclassified) + ' commits';
   } else if (S.metric === 'tasks') {
-    series = W.map(w => [[w.tasks, '#101318']]); max = Math.max(2, ...W.map(w => w.tasks));
-    ticks = [0, Math.round(max / 2), max].map(v => [v / max, String(v)]); legend = [['Tasks finished', '#101318']];
+    series = W.map(w => [[w.tasks, 'var(--s-tasks)']]); max = Math.max(2, ...W.map(w => w.tasks));
+    ticks = [0, Math.round(max / 2), max].map(v => [v / max, String(v)]); legend = [['Tasks finished', 'var(--s-tasks)']];
     note = 'Pull requests and branches merged each week.'; fmt = w => plural(w.tasks, 'task');
   } else if (S.metric === 'time') {
     const lg = d => Math.log10(1 + d * 24), top = lg(40);
-    series = cyc.map(a => [[med(a) == null ? 0 : lg(med(a)), '#3d5bd9']]); max = top;
-    ticks = [[lg(1 / 24) / top, '1 h'], [lg(1) / top, '1 day'], [lg(7) / top, '1 week']]; legend = [['Median time per finished task', '#3d5bd9']];
+    series = cyc.map(a => [[med(a) == null ? 0 : lg(med(a)), 'var(--s-time)']]); max = top;
+    ticks = [[lg(1 / 24) / top, '1 h'], [lg(1) / top, '1 day'], [lg(7) / top, '1 week']]; legend = [['Median time per finished task', 'var(--s-time)']];
     note = 'From a task’s first commit to its merge. Log scale; empty weeks finished nothing.'; fmt = (w, i) => med(cyc[i]) == null ? 'no tasks' : dur(med(cyc[i])) + ' median';
   } else if (S.metric === 'fix') {
     series = W.map(w => { const l = w.feature + w.defect + w.rework + w.chore; return [[l ? (w.defect + w.rework) / l : 0, CLS.defect[1]]]; }); max = 1;
@@ -497,10 +591,10 @@ function chartSection(D, E, W, used) {
     note = 'Unlabelled commits are left out of the share.'; fmt = w => { const l = w.feature + w.defect + w.rework + w.chore; return l ? pct((w.defect + w.rework) / l) + ' fixes' : 'nothing labelled'; };
   } else {
     const keys = S.prov === 'all' ? Object.keys(D.ai.weekly) : [S.prov];
-    series = W.map((_, i) => keys.map(k => [D.ai.weekly[k][i], AGENT[k].hex]));
+    series = W.map((_, i) => keys.map(k => [D.ai.weekly[k][i], AGENT[k].c]));
     max = Math.max(1, ...aiSeries(D)); const step = Math.pow(10, Math.floor(Math.log10(max))); max = Math.ceil(max / step) * step;
     ticks = [0, max / 2, max].map(v => [v / max, kTok(v)]);
-    legend = tokAgents.map(a => [AGENT[a].name, AGENT[a].hex]);
+    legend = tokAgents.map(a => [AGENT[a].name, AGENT[a].c]);
     note = (S.prov === 'cursor' || (S.prov === 'all' && used.includes('cursor')) ? 'Cursor doesn’t record tokens, so it isn’t in this chart. ' : '') +
       (S.prov !== 'all' && !D.ai.sessions[S.prov] ? AGENT[S.prov].name + ' has no sessions on this project on this computer. ' : '') +
       'AI output tokens per week' + (D.ai.first_day ? ', from ' + fmtD(D.ai.first_day) + '.' : '. No AI history found for this project.');
@@ -516,7 +610,7 @@ function chartSection(D, E, W, used) {
   let maxLvl = 0;
   const flags = E.map((ev, i) => {
     const x = xp(ev.date); lvl = x - last < gap ? lvl + 1 : 0; maxLvl = Math.max(maxLvl, lvl); last = x; const on = i === S.sel;
-    return [h('div', {class: 'flagline', style: {left: x + '%', top: (lvl * 26 + 26) + 'px', background: on ? 'var(--accent)' : 'var(--ink)'}}),
+    return [h('div', {class: 'flagline', style: {left: x + '%', top: (lvl * 26 + 26) + 'px', background: on ? 'var(--brand)' : 'var(--line-2)'}}),
       h('button', {class: 'flag', type: 'button', style: {left: x + '%', top: (lvl * 26) + 'px'}, 'aria-pressed': String(on),
         'aria-label': 'Change ' + (i + 1) + ', ' + fmtD(ev.date) + ': ' + ev.subject, title: fmtD(ev.date) + ' · ' + ev.subject,
         onclick: () => { S.sel = i; S.open = null; drawDashboard(); requestAnimationFrame(() => { const f = document.querySelector('.flag[aria-pressed="true"]'); f && f.focus({preventScroll: true}); }); }}, String(i + 1))];
@@ -532,14 +626,14 @@ function chartSection(D, E, W, used) {
       S.metric === 'ai' && tokAgents.length > 1 ? h('div', {class: 'pills', role: 'group', 'aria-label': 'Which AI'}, [['all', 'All agents'], ...tokAgents.map(a => [a, AGENT[a].name])].map(([id, label]) =>
         h('button', {class: 'pill', type: 'button', 'aria-pressed': String(S.prov === id), onclick: () => { S.prov = id; drawDashboard(); }},
           id !== 'all' ? h('i', {style: {background: AGENT[id].c}}) : null, label))) : null),
-    h('div', {class: 'chart', role: 'group', 'aria-label': M.find(m => m[0] === S.metric)[1] + ' per week, with ' + plural(E.length, 'change') + ' to the AI setup marked as numbered flags'},
+    h('div', {class: 'chart', style: {'--plot-top': top + 'px'}, role: 'group', 'aria-label': M.find(m => m[0] === S.metric)[1] + ' per week, with ' + plural(E.length, 'change') + ' to the AI setup marked as numbered flags'},
       ticks.map(([f, label]) => h('div', {class: 'tick-line', style: {bottom: 'calc(26px + (100% - ' + (top + 26) + 'px) * ' + f.toFixed(3) + ')', borderColor: f === 0 ? 'transparent' : null}}, h('span', {}, label))),
-      shade(lo, e.date, 'rgba(110,86,207,.07)', '6 weeks before'), shade(e.date, hi, 'rgba(110,86,207,.14)', '6 weeks after'),
+      shade(lo, e.date, 'var(--shade-a)', '6 weeks before'), shade(e.date, hi, 'var(--shade-b)', '6 weeks after'),
       h('div', {class: 'plot', style: {top: top + 'px'}}, W.map((w, i) => h('div', {class: 'bar', title: 'Week of ' + fmtD(w.week) + ': ' + fmt(w, i)},
         series[i].filter(([v]) => v > 0).map(([v, c]) => h('span', {style: {height: (v / max * 100).toFixed(2) + '%', background: c}}))))),
       flags, months),
     h('div', {class: 'legend'}, legend.map(([l, c]) => h('span', {}, h('i', {style: {background: c}}), l)),
-      h('span', {}, h('i', {style: {background: 'var(--ink)', borderRadius: '50%'}}), 'Change to your AI setup (click a number)')),
+      h('span', {}, h('i', {style: {background: 'var(--ink)'}}), 'Change to your AI setup (click a number)')),
     h('p', {class: 'small muted', style: {margin: '8px 0 0'}}, note));
 }
 
@@ -645,7 +739,7 @@ function recSection(D, E, used) {
       r.pf ? h('span', {class: 'pf-tag'}, '◆ Paceflow') : h('span', {class: 'eyebrow', style: {color: 'var(--good)'}}, 'Tip'),
       h('h3', {}, r.t), h('p', {style: {margin: 0}}, r.p),
       h('details', {class: 'why'}, h('summary', {}, 'Why am I seeing this?'), h('p', {}, r.why)),
-      r.pf ? h('a', {class: 'btn small', style: {background: '#fff', color: '#14121f'}, href: PACEFLOW_URL, target: '_blank', rel: 'noopener'}, 'Learn about Paceflow ↗') : null))));
+      r.pf ? h('a', {class: 'btn primary small', href: PACEFLOW_URL, target: '_blank', rel: 'noopener'}, 'Learn about Paceflow ↗') : null))));
 }
 
 function errorBox(e) {
@@ -791,11 +885,11 @@ function spark(vals, color) {
 }
 
 const PMETRIC = {
-  tasks: {l: 'Tasks finished', c: '#101318', f: r => r.tasks, fmt: v => plural(v, 'task')},
-  commits: {l: 'Commits', c: '#3a404a', f: r => r.commits, fmt: v => plural(v, 'commit')},
-  prompts: {l: 'Your prompts', c: 'var(--accent)', f: r => r.prompts, fmt: v => plural(v, 'prompt')},
-  cost: {l: 'AI cost', c: 'var(--claude)', f: r => r.cost, fmt: v => usd(v)},
-  tok: {l: 'AI tokens', c: '#0e9384', f: r => r.tok, fmt: v => kTok(v) + ' tokens'},
+  tasks: {l: 'Tasks finished', c: 'var(--s-tasks)', f: r => r.tasks, fmt: v => plural(v, 'task')},
+  commits: {l: 'Commits', c: 'var(--s-commits)', f: r => r.commits, fmt: v => plural(v, 'commit')},
+  prompts: {l: 'Your prompts', c: 'var(--s-prompts)', f: r => r.prompts, fmt: v => plural(v, 'prompt')},
+  cost: {l: 'AI cost', c: 'var(--s-cost)', f: r => r.cost, fmt: v => usd(v)},
+  tok: {l: 'AI tokens', c: 'var(--s-tok)', f: r => r.tok, fmt: v => kTok(v) + ' tokens'},
 };
 
 function pulseSection(D, E) {
@@ -809,11 +903,11 @@ function pulseSection(D, E) {
   const tile = (label, value, sub, chip, sp) => h('div', {class: 'ptile'}, h('div', {class: 'pl'}, label), h('div', {class: 'pv num'}, value), chip, sp, sub ? h('div', {class: 'ps'}, sub) : null);
   const workedDays = cur.filter(r => r.prompts > 0).length, workedPrev = prev.filter(r => r.prompts > 0).length;
   const tiles = h('div', {class: 'ptiles'},
-    tile('Tasks finished', String(tasks), 'Merged pull requests and branches', deltaChip(tasks, sumBy(prev, 'tasks'), true, n), spark(cur.map(r => r.tasks), '#101318')),
-    tile('Commits landed', String(sumBy(cur, 'commits')), 'On ' + D.project.ref, deltaChip(sumBy(cur, 'commits'), sumBy(prev, 'commits'), true, n), spark(cur.map(r => r.commits), '#3a404a')),
-    tile('Your prompts', String(sumBy(cur, 'prompts')), 'On ' + workedDays + ' of ' + n + ' days', deltaChip(sumBy(cur, 'prompts'), sumBy(prev, 'prompts'), null, n), spark(cur.map(r => r.prompts), 'var(--accent)')),
+    tile('Tasks finished', String(tasks), 'Merged pull requests and branches', deltaChip(tasks, sumBy(prev, 'tasks'), true, n), spark(cur.map(r => r.tasks), 'var(--s-tasks)')),
+    tile('Commits landed', String(sumBy(cur, 'commits')), 'On ' + D.project.ref, deltaChip(sumBy(cur, 'commits'), sumBy(prev, 'commits'), true, n), spark(cur.map(r => r.commits), 'var(--s-commits)')),
+    tile('Your prompts', String(sumBy(cur, 'prompts')), 'On ' + workedDays + ' of ' + n + ' days', deltaChip(sumBy(cur, 'prompts'), sumBy(prev, 'prompts'), null, n), spark(cur.map(r => r.prompts), 'var(--s-prompts)')),
     tile('AI cost', (unpriced ? '≥' : '') + usd(cost), (tasks ? '≈' + usd(cost / tasks) + ' per finished task. ' : '') + 'At list prices' + (unpriced ? '; ' + pct(unpriced / tokAll) + ' of tokens unpriced' : ''),
-      deltaChip(cost, sumBy(prev, 'cost'), false, n), spark(cur.map(r => r.cost), 'var(--claude)')),
+      deltaChip(cost, sumBy(prev, 'cost'), false, n), spark(cur.map(r => r.cost), 'var(--s-cost)')),
     tile('Waiting work', String(W.stuck.length + W.moving.length), ['Branches not merged into ' + D.wip_base + ': ' + W.moving.length + ' moving, ' + W.stuck.length + ' stopped 5+ days' + (W.old.length ? ', and ' + W.old.length + ' older than 60 days' : '') + '. ',
       W.all.length ? h('button', {class: 'btn link no-print', type: 'button', style: {fontSize: '12px'}, onclick: () => { if (S.showWait) { S.showWait = false; drawDashboard(); } else showWaiting(); }}, S.showWait ? 'Hide the list' : 'Show the list') : null], null, null));
 
@@ -972,6 +1066,22 @@ function showTour() {
 }
 $('#tour-next').addEventListener('click', () => { tourAt++; showTour(); });
 $('#tour-skip').addEventListener('click', endTour);
+
+// ------------------------------------------------------------------ theme
+// Light ("Daylight") or dark ("Constellation"). Follows the computer's setting until one is picked here.
+function setTheme(t, save) {
+  document.documentElement.dataset.theme = t; themeTick++;
+  if (save) store.set('theme', t);
+  const b = $('#theme-btn'), next = t === 'dark' ? 'light' : 'dark';
+  b.setAttribute('aria-label', 'Switch to the ' + next + ' theme'); b.title = 'Switch to the ' + next + ' theme';
+}
+$('#theme-btn').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark', true));
+setTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark', false);
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', e => { if (store.get('theme', null) == null) setTheme(e.matches ? 'light' : 'dark', false); });
+// Save as PDF always prints on white.
+let themeBeforePrint = null;
+addEventListener('beforeprint', () => { themeBeforePrint = document.documentElement.dataset.theme; setTheme('light', false); });
+addEventListener('afterprint', () => { if (themeBeforePrint) setTheme(themeBeforePrint, false); themeBeforePrint = null; });
 
 // ------------------------------------------------------------------ boot
 addEventListener('hashchange', route);

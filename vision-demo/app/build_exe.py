@@ -23,29 +23,22 @@ HERE = Path(__file__).resolve().parent
 
 
 def png(size: int) -> bytes:
-    """The VCA mark: a rounded tile in a violet-to-orange sweep with a white centre."""
-    violet, lilac, orange = (110, 86, 207), (185, 169, 255), (217, 119, 87)
-    r_out = size * 0.22
+    """The VCA mark, as in the app's top bar: a round orb in Paceflow's indigo-to-cyan sweep."""
+    indigo, lilac, cyan = (46, 45, 191), (129, 140, 248), (103, 232, 249)
     rows = []
     c = (size - 1) / 2
     for y in range(size):
         row = bytearray([0])
         for x in range(size):
-            dx, dy = abs(x - c), abs(y - c)
-            # rounded-square distance (outside > 0)
-            qx, qy = max(dx - (c - r_out), 0), max(dy - (c - r_out), 0)
-            d = math.hypot(qx, qy) - r_out if (qx or qy) else max(dx, dy) - c
+            d = math.hypot(x - c, y - c) - (c + 0.5)  # outside > 0
             alpha = max(0.0, min(1.0, 0.5 - d))
             if alpha == 0:
                 row += bytes(4)
                 continue
-            t = (math.atan2(y - c, x - c) / (2 * math.pi) + 0.5 + 0.08) % 1
-            a, b, f = (violet, lilac, t / 0.4) if t < 0.4 else (lilac, orange, (t - 0.4) / 0.35) if t < 0.75 \
-                else (orange, violet, (t - 0.75) / 0.25)
+            t = (math.atan2(y - c, x - c) / (2 * math.pi) + 0.5 + 0.06) % 1
+            a, b, f = (indigo, lilac, t / 0.4) if t < 0.4 else (lilac, cyan, (t - 0.4) / 0.3) if t < 0.7 \
+                else (cyan, indigo, (t - 0.7) / 0.3)
             col = [round(a[i] + (b[i] - a[i]) * f) for i in range(3)]
-            # white centre tile, softened on its edge
-            hole = max(0.0, min(1.0, (c * 0.36 - max(dx, dy)) + 0.5))
-            col = [round(v + (255 - v) * hole) for v in col]
             row += bytes(col + [round(alpha * 255)])
         rows.append(bytes(row))
 

@@ -53,6 +53,8 @@ Its install steps clone the `feat/vca-vision-demo` branch of this repository and
 
 A **Guide** button is on every screen, and a 7-step tour runs the first time the dashboard opens (replay it from the Guide).
 
+The page uses Paceflow's colours in two themes: light ("Daylight", like paceflow.io) and dark ("Constellation": navy, indigo and cyan). It follows the computer's light or dark setting until the sun/moon button picks one, and Save as PDF always prints in the light theme. The dashboard opens with a slowly turning 3D network of your prompts on the project, one glowing hub per agent, and links light up near the pointer. It is drawn on a canvas with no libraries, stands still when the computer asks for reduced motion, and the same numbers are written out in its caption and screen-reader label.
+
 ## Where the data comes from
 
 | Agent | Read from | What is counted |
