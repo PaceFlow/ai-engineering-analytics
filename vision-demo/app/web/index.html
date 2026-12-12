@@ -3,53 +3,37 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VCA · Is your AI setup making you ship faster?</title>
+<title>VCA</title>
 <link rel="stylesheet" href="style.css">
 <script>
 /* Pick the theme before the page paints: the one chosen last time, else the computer's setting. */
 (function () { var t; try { t = JSON.parse(localStorage.getItem('vca.theme')); } catch (e) {}
-  if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   document.documentElement.dataset.theme = t; })();
 </script>
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
-<header class="topbar">
-  <a class="logo" href="#/" aria-label="VCA home"><span class="logo-mark" aria-hidden="true"></span>VCA</a>
-  <div id="crumbs" class="crumbs"></div>
-  <button id="theme-btn" class="theme-btn" type="button" aria-label="Switch theme">
-    <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
-    <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg>
-  </button>
-  <button id="guide-btn" class="btn ghost small" type="button" aria-haspopup="dialog">
-    <span class="q" aria-hidden="true">?</span> Guide
-  </button>
-</header>
+<header class="topbar"><div class="in">
+  <a class="logo" href="#/projects">VCA</a>
+  <button id="theme-btn" class="link" type="button"></button>
+  <button id="help-btn" class="link" type="button" aria-haspopup="dialog">Help</button>
+</div></header>
 <main id="main" tabindex="-1"></main>
 
-<div id="guide" class="drawer" role="dialog" aria-modal="true" aria-labelledby="guide-title" hidden>
-  <div class="drawer-scrim" data-close></div>
-  <section class="drawer-panel">
-    <div class="drawer-head">
-      <h2 id="guide-title">Guide</h2>
-      <button class="icon-btn" type="button" data-close aria-label="Close guide">×</button>
-    </div>
-    <div id="guide-body" class="drawer-body"></div>
-  </section>
-</div>
-
-<div id="tour" class="tour" hidden>
-  <div class="tour-ring" aria-hidden="true"></div>
-  <div class="tour-card" role="dialog" aria-live="polite" aria-labelledby="tour-title">
-    <p class="tour-step" id="tour-step"></p>
-    <h3 id="tour-title"></h3>
-    <p id="tour-text"></p>
-    <div class="tour-actions">
-      <button type="button" class="btn ghost small" id="tour-skip">Skip tour</button>
-      <button type="button" class="btn primary small" id="tour-next">Next</button>
-    </div>
-  </div>
-</div>
+<dialog id="help" aria-labelledby="help-title">
+  <h2 id="help-title">Help</h2>
+  <dl>
+    <dt>AI setup change</dt><dd>An edit to a file that guides your AI, like AGENTS.md or CLAUDE.md.</dd>
+    <dt>Task</dt><dd>A merged pull request or branch.</dd>
+    <dt>Time per task</dt><dd>From the first commit to the merge.</dd>
+    <dt>Before and after</dt><dd>The 6 weeks on each side of a change.</dd>
+    <dt>AI cost</dt><dd>An estimate from list prices. Your plan may cost less. Cursor is not included.</dd>
+    <dt>AI results</dt><dd>The same numbers as the VCA command line, for all branches of the project. Update reads your latest history.</dd>
+    <dt>AI commit</dt><dd>A commit where AI wrote at least half of the changed lines.</dd>
+    <dt>Privacy</dt><dd>Your prompts and code are never shown or uploaded. If you saved a GitHub token for the command line, Update also asks GitHub about your pull requests.</dd>
+  </dl>
+  <form method="dialog"><button class="btn">Close</button></form>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>

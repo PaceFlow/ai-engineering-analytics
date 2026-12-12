@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 HERE = Path(__file__).resolve().parent
 FROZEN = bool(getattr(sys, "frozen", False))  # running as the packaged VCA program (VCA.exe)
 sys.path.insert(0, str(HERE.parent))
+import cli_reports  # noqa: E402  (the vca command line's four reports)
 import extract  # noqa: E402  (VCA analysis: tasks, config changes, verdicts)
 
 HOME = Path.home()
@@ -503,30 +504,6 @@ def branches(repo: str) -> dict:
             "suggested": best["ref"] if best and best["changes"] else current}
 
 
-def valid_ref(repo: str, ref: str) -> bool:
-    return bool(ref) and not ref.startswith("-") and bool(git_out(repo, "rev-parse", "--verify", "--quiet", ref + "^{commit}"))
-
-
-def setup_diff(repo: str, a: str, b: str, limit: int = 20) -> dict:
-    """Changes to the AI setup that one branch has and the other doesn't, newest first.
-
-    Walks first parents only, the same history the branch counts use, so a merged
-    feature branch counts once, as the merge that brought it in."""
-    def only(x, y):
-        out = []
-        raw = git_out(repo, "log", "--first-parent", "--diff-merges=first-parent", "--name-only",
-                      "--format=%x01%h%x00%cI%x00%s", f"-{limit}", x, "^" + y, "--", *SETUP_PATHSPECS)
-        for block in raw.split("\x01")[1:]:
-            head, _, files = block.partition("\n")
-            parts = head.split("\x00")
-            if len(parts) != 3:
-                continue
-            out.append({"sha": parts[0], "date": day_of(parts[1]), "subject": parts[2],
-                        "files": [f for f in files.splitlines() if f.strip()]})
-        return out
-    return {"a_only": only(a, b), "b_only": only(b, a)}
-
-
 # Git analysis depends only on the repo and the commit the branch points at, so it is kept
 # until the branch moves. The AI part is cheap and always rebuilt from the latest scan.
 _git_cache: dict = {}
@@ -770,15 +747,19 @@ class Handler(BaseHTTPRequestHandler):
             if not p or not p["git"]:
                 return self._send(404, {"error": "Pick a project from the list first."})
             return self._send(200, branches(p["path"]))
-        if url.path.startswith("/api/setup-diff/"):
+        if url.path.startswith("/api/report/"):
             p = self._project(url.path.rsplit("/", 1)[-1])
             if not p or not p["git"]:
                 return self._send(404, {"error": "Pick a project from the list first."})
             q = parse_qs(url.query)
-            a, b = (q.get("a") or [""])[0], (q.get("b") or [""])[0]
-            if not valid_ref(p["path"], a) or not valid_ref(p["path"], b):
-                return self._send(400, {"error": "One of those branches wasn't found in this project."})
-            return self._send(200, setup_diff(p["path"], a, b))
+            try:
+                return self._send(200, cli_reports.report(p["path"], int(q.get("days", ["30"])[0]), q.get("group", ["model"])[0]))
+            except ValueError:
+                return self._send(400, {"error": "That report option isn't available."})
+            except sqlite3.Error:
+                return self._send(503, {"error": "The report data is busy or can't be read. Try again in a moment."})
+        if url.path == "/api/refresh":
+            return self._send(200, cli_reports.status())
         name ="index.html" if url.path in ("/", "") else url.path.lstrip("/")
         f = (WEB / name).resolve()
         if WEB.resolve() not in f.parents or not f.is_file():
@@ -809,6 +790,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(exc)})
             STATE["last_result"] = scan(STATE.get("agents", []))
             return self._send(200, {**STATE["last_result"], "added": root})
+        if url.path == "/api/refresh":
+            return self._send(200, cli_reports.refresh())
         if url.path == "/api/shortcuts":
             return self._send(200, shortcuts(create=True))
         if url.path == "/api/remove-folder":

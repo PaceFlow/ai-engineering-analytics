@@ -267,13 +267,6 @@ class AnalysisTests(Fixture):
         self.assertTrue(main["local"])
         self.assertEqual(main["last"], server.day_of("2026-03-06T10:00:00Z"))
 
-    def test_setup_diff_lists_changes_only_one_branch_has(self):
-        d = server.setup_diff(str(self.repo), "main", "feat/login")
-        self.assertEqual([c["subject"] for c in d["a_only"]], ["docs: add AGENTS.md"])
-        self.assertEqual(d["a_only"][0]["files"], ["AGENTS.md"])
-        self.assertEqual(d["b_only"], [])
-        self.assertEqual(server.setup_diff(str(self.repo), "main", "side"), {"a_only": [], "b_only": []})
-
     def test_analyze_joins_git_and_ai_history(self):
         result = server.scan(["claude", "codex", "cursor", "opencode"])
         data = server.analyze(self.project(result, self.repo), "main")
@@ -450,16 +443,6 @@ class HttpTests(Fixture):
         self.assertEqual(self.call("POST", "/api/analyze", {"project": plain["id"]})[0], 400)
         self.assertEqual(self.call("POST", "/api/analyze", {"project": p["id"], "ref": "no-such-branch"})[0], 400)
         self.assertEqual(self.call("POST", "/api/analyze", {"project": p["id"], "ref": "--output=x"})[0], 400)
-
-    def test_setup_diff_route(self):
-        _, scan = self.call("POST", "/api/scan", {"agents": ["claude"]})
-        p = self.project(scan, self.repo)
-        status, d = self.call("GET", "/api/setup-diff/" + p["id"] + "?a=feat%2Flogin&b=main")
-        self.assertEqual(status, 200)
-        self.assertEqual(len(d["b_only"]), 1)
-        self.assertEqual(self.call("GET", "/api/setup-diff/" + p["id"] + "?a=main&b=--output%3Dx")[0], 400)
-        self.assertEqual(self.call("GET", "/api/setup-diff/" + p["id"] + "?a=main")[0], 400)
-        self.assertEqual(self.call("GET", "/api/setup-diff/nope?a=main&b=main")[0], 404)
 
     def test_add_and_forget_folder(self):
         self.call("POST", "/api/scan", {"agents": []})

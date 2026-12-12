@@ -46,14 +46,33 @@ Its install steps clone the `feat/vca-vision-demo` branch of this repository and
 
 ## What a new user sees
 
-1. **Pick your agents.** Claude Code, Codex, Cursor and OpenCode, each marked "Found on this computer" or not. GitHub Copilot is "Coming soon". Anything else can be requested (opens a GitHub issue).
-2. **Find projects.** VCA reads each agent's history, one at a time, and shows what it found.
-3. **Choose a project.** Every folder the agents worked in, grouped by git repository (worktrees fold into their repo), with session counts and last activity. Folders without git are hidden by default; any repo can be added by path.
-4. **Explore.** The dashboard opens on the branch with the most AI-setup changes. It starts with **What needs you** (branches that stopped moving, nothing reaching the branch despite prompts, days without prompts, an unusually expensive day, a setup change still being measured) and **How it's going**: the last 7, 14, 28 or 90 days compared with the period before, a daily chart (tasks, commits, your prompts, cost, tokens) with setup changes marked, a day detail, and **Save as PDF**. Below that is a timeline with numbered flags, before/after numbers for each change, the tasks around it, an estimate of when the next verdict is due, and recommendations backed by evidence (including Paceflow when the data calls for it).
+1. **Pick AI tools.** Claude Code, Codex, Cursor and OpenCode, each marked "Found" or "Not found".
+2. **Choose a project.** Every git project the tools worked in. Any other folder can be added by path.
+3. **See the dashboard.** One page, top to bottom: whether your AI setup changes helped, the AI results with graphs (see below), a short to-do list, activity per day (tasks, commits, prompts, cost), the list of setup changes with before and after numbers, and branches not merged yet. It opens on the branch with the most AI setup changes; the Branch menu switches to another.
 
-A **Guide** button is on every screen, and a 7-step tour runs the first time the dashboard opens (replay it from the Guide).
+The look is simple on purpose: an indigo title band, serif headings, smooth rounded controls, simple graphs and short text, with no pictures or 3D. It follows the computer's light or dark setting until you pick one. **Save as PDF** always prints in light.
 
-The page uses Paceflow's colours in two themes: light ("Daylight", like paceflow.io) and dark ("Constellation": navy, indigo and cyan). It follows the computer's light or dark setting until the sun/moon button picks one, and Save as PDF always prints in the light theme. The dashboard opens with a slowly turning 3D network of your prompts on the project, one glowing hub per agent, and links light up near the pointer. It is drawn on a canvas with no libraries, stands still when the computer asks for reduced motion, and the same numbers are written out in its caption and screen-reader label.
+## AI results
+
+This section is the `vca` command line as graphs. It has the same four reports (`vca session`,
+`delivery`, `quality`, `cost`) and an Overview with the four headline numbers of `vca tui`. Pick a
+number to see it compared by AI model, AI tool or task, and week by week. Good, Fair and Poor use the
+limits of `vca tui` and only appear with at least 5 sessions or commits behind the number.
+
+`cli_reports.py` reads the command line's database (`~/.vca/vca.db`) read-only, with the same
+formulas as `crates/vca/src/analytics.rs`. **Update** runs `vca ingest`, which reads the agents' history
+and your commits into that database; on first use it imports an older Paceflow database if there is
+one and leaves the original in place. If a GitHub token was saved for the command line, `ingest` also
+asks GitHub about pull requests. Otherwise nothing leaves the computer.
+
+The program is looked for inside VCA.exe, then in `target/release` and `target/debug`, then on PATH.
+Build it before building VCA.exe so it gets bundled:
+
+```
+cargo build --release -p vibe-coding-analytics
+```
+
+Without it the rest of the dashboard still works, and this section says what is missing.
 
 ## Where the data comes from
 
@@ -66,9 +85,9 @@ The page uses Paceflow's colours in two themes: light ("Daylight", like paceflow
 
 Prompts are counts only: tool results, slash-command echoes, interruptions and hidden meta messages are not counted, and no text reaches the page. Days are local calendar days.
 
-Cost is an estimate from token counts at list prices (`PRICES` in `server.py`, as of November 2026). Claude cache reads, 5-minute and 1-hour cache writes are priced separately. Codex's `input_tokens` includes cached input, so only the rest is priced as fresh input, and its `output_tokens` already includes reasoning, so reasoning is not added again. Tokens from a model with no known price are shown as unpriced and the cost as "≥".
+Cost is an estimate from token counts at list prices (`PRICES` in `server.py`, as of November 2026). Claude cache reads, 5-minute and 1-hour cache writes are priced separately. Codex's `input_tokens` includes cached input, so only the rest is priced as fresh input, and its `output_tokens` already includes reasoning, so reasoning is not added again. Tokens from a model with no known price are not priced, and the cost is shown with a "+".
 
-"Waiting work" lists branches not yet merged into the repo's default branch (`origin/HEAD`, else a local `main` or `master`), whichever branch you view.
+The "not merged" list holds branches not yet merged into the repo's default branch (`origin/HEAD`, else a local `main` or `master`), whichever branch you view.
 
 Git analysis reuses `vision-demo/extract.py` (rules in `vision-demo/RULES.md`).
 

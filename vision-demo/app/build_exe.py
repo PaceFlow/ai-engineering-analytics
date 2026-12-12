@@ -75,6 +75,12 @@ def main() -> int:
                 "--distpath", str(HERE / "dist"), "--workpath", str(work / "build"), "--specpath", str(work)]
         if sys.platform.startswith("win"):
             args += ["--icon", str(icon)]
+        # The command-line program fills the report database (cargo build --release -p vibe-coding-analytics).
+        cli = HERE.parent.parent / "target" / "release" / ("vca.exe" if sys.platform.startswith("win") else "vca")
+        if cli.is_file():
+            args += ["--add-binary", f"{cli}{os.pathsep}cli"]
+        else:
+            print(f"Warning: {cli} not found, so the reports will need vca installed separately.", file=sys.stderr)
         pyinstaller.run(args)
     finally:
         shutil.rmtree(work, ignore_errors=True)

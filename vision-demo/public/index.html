@@ -4,610 +4,235 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VCA · Did your AI setup changes help you ship faster?</title>
-<meta name="claude:search" content="Landing page for VCA, a free tool that shows whether changes to an AI coding setup such as AGENTS.md or CLAUDE.md helped delivery. Visitors read why it runs on their own computer, download VCA.exe for Windows, or copy three install commands for macOS or Linux. Product page in Paceflow colours with light and dark themes, a turning 3D network of coding agents, a sample dashboard, install terminal and questions.">
-
-<meta name="description" content="VCA shows what happened to your delivery after every change to your AI setup (AGENTS.md, CLAUDE.md, skills, rules). Free, runs on your computer, nothing uploaded.">
+<meta name="claude:search" content="Download page for VCA, a free tool that shows whether changes to an AI coding setup, such as AGENTS.md or CLAUDE.md, helped a project deliver. Visitors download VCA.exe for Windows, or copy three install commands for macOS or Linux, and read short answers to common questions. A calm page with an indigo title band, serif headings and a small example of the dashboard.">
+<meta name="description" content="See if your AI setup changes helped. Free, runs on your computer, nothing uploaded.">
 <style>
-/* Paceflow colours, two themes like the VCA app: light "Daylight", dark "Constellation". */
-:root,[data-theme="light"]{
-  color-scheme:light;
-  --bg:#ffffff; --bg-glow:radial-gradient(1100px 620px at 88% -10%,rgba(46,45,191,.10),transparent 62%),radial-gradient(700px 480px at -8% 4%,rgba(8,145,161,.05),transparent 60%);
-  --surface:#ffffff; --surface-2:#f5f6fd; --surface-3:#eceefb; --topbar:rgba(255,255,255,.82);
-  --ink:#020817; --ink-2:#334155; --muted:#526075; --line:#e4e7f2; --line-2:#cdd2e3;
-  --brand:#2e2dbf; --brand-hover:#1f1e9c; --brand-glow:rgba(46,45,191,.28);
-  --accent:#2e2dbf; --accent-hover:#1a1885; --accent-soft:#eef0ff; --accent-ring:#c9cbf6;
-  --good:#15803d; --good-ink:#14632f; --good-soft:#dcf5e5;
-  --claude:#4f46e5; --codex:#475569; --cursor:#0369a1; --opencode:#0f766e; --copilot:#64748b; --on-agent:#ffffff;
-  --bar:#2e2dbf; --bar-2:#ea7317; --shade:rgba(46,45,191,.07);
-  --net-node:rgba(46,45,191,.55); --net-link:rgba(46,45,191,.16); --net-hot:#0891a1; --net-label:#020817;
-  --stage:linear-gradient(160deg,#ffffff,#f4f5ff 75%); --stage-line:#e4e7f2;
-  --shadow:0 1px 2px rgba(2,8,23,.05),0 12px 32px rgba(46,45,191,.08);
-  --shadow-lg:0 2px 6px rgba(2,8,23,.05),0 24px 60px rgba(46,45,191,.14);
-}
-[data-theme="dark"]{
-  color-scheme:dark;
-  --bg:#050816; --bg-glow:radial-gradient(1100px 640px at 88% -12%,rgba(79,70,229,.34),transparent 62%),radial-gradient(800px 520px at -10% 108%,rgba(8,145,178,.12),transparent 60%);
-  --surface:#0b1024; --surface-2:#11183a; --surface-3:#18204a; --topbar:rgba(5,8,22,.72);
-  --ink:#f1f5ff; --ink-2:#c3cadf; --muted:#97a1bd; --line:rgba(165,180,252,.12); --line-2:rgba(165,180,252,.24);
-  --brand:#4f46e5; --brand-hover:#6366f1; --brand-glow:rgba(99,102,241,.45);
-  --accent:#a5b4fc; --accent-hover:#c7d2fe; --accent-soft:rgba(99,102,241,.16); --accent-ring:rgba(129,140,248,.45);
-  --good:#4ade80; --good-ink:#86efac; --good-soft:rgba(74,222,128,.13);
-  --claude:#818cf8; --codex:#cbd5e1; --cursor:#38bdf8; --opencode:#2dd4bf; --copilot:#94a3b8; --on-agent:#050816;
-  --bar:#818cf8; --bar-2:#fb923c; --shade:rgba(129,140,248,.1);
-  --net-node:rgba(199,210,254,.85); --net-link:rgba(129,140,248,.30); --net-hot:#67e8f9; --net-label:#f1f5ff;
-  --stage:radial-gradient(700px 420px at 75% 20%,rgba(46,45,191,.42),transparent 65%),#070b1f; --stage-line:rgba(165,180,252,.14);
-  --shadow:0 1px 2px rgba(0,0,0,.4),0 16px 40px rgba(0,0,0,.35);
-  --shadow-lg:0 2px 8px rgba(0,0,0,.4),0 30px 70px rgba(0,0,0,.5);
-}
-:root{
-  --head:"Lexend","Segoe UI Variable Display","Inter","Segoe UI",system-ui,sans-serif;
-  --mono:"JetBrains Mono",ui-monospace,"Cascadia Code",Consolas,monospace;
-  font-family:"Inter","Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
-  color:var(--ink); background:var(--bg); font-size:16px; line-height:1.55; -webkit-font-smoothing:antialiased;
-}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg-glow),var(--bg);background-attachment:fixed;transition:background-color .3s ease,color .3s ease}
-h1,h2,h3{font-family:var(--head);letter-spacing:-.02em;margin:0;font-weight:600}
-a{color:var(--accent)} a:hover{color:var(--accent-hover)}
-:focus-visible{outline:3px solid var(--accent);outline-offset:2px;border-radius:10px}
-.skip{position:absolute;left:-999px;top:8px;background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:999px;z-index:9}
-.skip:focus{left:8px}
-.wrap{max-width:1120px;margin:0 auto;padding:0 24px}
-header{position:sticky;top:0;z-index:5;background:var(--topbar);backdrop-filter:saturate(1.5) blur(14px);border-bottom:1px solid var(--line)}
-.bar{display:flex;align-items:center;justify-content:space-between;height:66px;gap:16px}
-.logo{display:inline-flex;align-items:center;gap:10px;font-family:var(--head);font-weight:700;font-size:20px;color:var(--ink);text-decoration:none}
-.logo-mark{width:26px;height:26px;border-radius:50%;background:conic-gradient(from 200deg,#2e2dbf,#818cf8,#67e8f9,#2e2dbf);box-shadow:0 0 18px var(--brand-glow)}
-nav{display:flex;gap:20px;align-items:center;font-size:15px}
-nav a{color:var(--ink-2);text-decoration:none} nav a:hover{color:var(--ink)}
-.theme-btn{display:inline-grid;place-items:center;flex:none;width:42px;height:42px;padding:0;border-radius:50%;border:1px solid var(--line-2);background:var(--surface);color:var(--ink);cursor:pointer;transition:transform .25s ease,background .2s ease}
-.theme-btn:hover{background:var(--surface-2);transform:rotate(-14deg)}
-.theme-btn svg{width:20px;height:20px}
-[data-theme="dark"] .theme-btn .moon,[data-theme="light"] .theme-btn .sun{display:none}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:11px 22px;border-radius:999px;border:1.5px solid transparent;font-weight:600;font-size:15px;text-decoration:none;cursor:pointer;font-family:inherit;transition:transform .12s ease,background .2s ease,box-shadow .2s ease,border-color .2s ease}
+/* Same look as the VCA app: one indigo band, serif headings, fine lines, plenty of space. */
+:root{color-scheme:light;--bg:#fff;--soft:#f6f6fb;--ink:#17172b;--muted:#5c5d73;--line:#e3e3ec;--control:#85869c;--accent:#3432a8;--on-accent:#fff;--bar:#a5a4dc;--good:#17693b;--good-bg:#e6f4ec;--band:#23215f;--serif:Georgia,"Iowan Old Style","Times New Roman",serif}
+[data-theme="dark"]{color-scheme:dark;--bg:#12121c;--soft:#1c1c2a;--ink:#ededf5;--muted:#a5a6bb;--line:#2e2e40;--control:#73748c;--accent:#aeadff;--on-accent:#14142b;--bar:#57559e;--good:#7fd6a2;--good-bg:#16301f;--band:#1f1d52}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Segoe UI",system-ui,sans-serif}
+.in{max-width:1080px;margin:0 auto;padding-inline:24px}
+h1,h2,h3,.logo,.big{font-family:var(--serif);font-weight:400;line-height:1.2;margin:0 0 12px}
+h1{font-size:clamp(34px,5vw,52px);line-height:1.1;margin-bottom:20px}
+h2{font-size:clamp(26px,3.4vw,34px)}
+h3{font-size:21px}
+p{margin:0 0 14px}
+a{color:var(--accent);text-underline-offset:4px;text-decoration-thickness:1px}
+section{padding-block:72px 0;scroll-margin-top:0}
+.muted{color:var(--muted)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+button{font:inherit;color:inherit;cursor:pointer}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:10px 28px;border-radius:999px;background:var(--accent);color:var(--on-accent);font-weight:600;text-decoration:none;box-shadow:0 6px 18px rgba(35,33,95,.28);transition:filter .2s ease,box-shadow .2s ease,transform .12s ease}
+.btn:hover{filter:brightness(1.12);box-shadow:0 8px 24px rgba(35,33,95,.36)}
 .btn:active{transform:translateY(1px) scale(.99)}
-.btn.primary{background:var(--brand);color:#fff;box-shadow:0 8px 22px var(--brand-glow)} .btn.primary:hover{background:var(--brand-hover);color:#fff}
-.btn.ghost{background:var(--surface);color:var(--ink);border-color:var(--line-2)} .btn.ghost:hover{border-color:var(--accent-ring);background:var(--surface-2);color:var(--ink)}
-.eyebrow{font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
-.hero{display:grid;grid-template-columns:1.05fr .95fr;gap:56px;align-items:center;padding-top:72px;padding-bottom:72px}
-.hero h1{font-size:58px;line-height:1.04;margin:14px 0 18px}
-.lead{font-size:19px;color:var(--ink-2);max-width:560px;margin:0}
-.cta{display:flex;flex-wrap:wrap;gap:12px;margin-top:28px}
-.facts{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:22px;font-size:14px;color:var(--muted);padding:0;list-style:none}
-.facts li::before{content:"✓";color:var(--good);font-weight:800;margin-right:6px}
-/* product preview */
-.preview{border:1px solid var(--stage-line);border-radius:36px;box-shadow:var(--shadow-lg);background:var(--stage);padding:26px 28px 28px;position:relative;overflow:hidden;isolation:isolate}
-.preview .net{display:block;width:calc(100% + 56px);height:220px;margin:-26px -28px 4px}
-.preview .t{font-size:12px;font-weight:600;letter-spacing:.08em;color:var(--accent);text-transform:uppercase}
-.preview h3{font-size:22px;margin:6px 0 4px}
-.preview p{margin:0;color:var(--muted);font-size:14px}
-.mchart{position:relative;height:150px;margin-top:16px;border-bottom:1.5px solid var(--line-2);display:flex;align-items:flex-end;gap:6px;padding-top:34px}
-.mchart .b{flex:1;border-radius:9px 9px 3px 3px;background:linear-gradient(var(--bar) 0 62%,var(--bar-2) 62%);opacity:.92}
-.mchart .shade{position:absolute;top:0;bottom:0;background:var(--shade);border-radius:18px 18px 0 0}
-.mchart .flag{position:absolute;top:0;width:26px;height:26px;margin-left:-13px;border-radius:50%;background:var(--brand);color:#fff;font-size:12px;font-weight:800;display:grid;place-items:center;box-shadow:0 0 0 4px var(--accent-ring),0 0 18px var(--brand-glow)}
-.mchart .line{position:absolute;top:26px;bottom:0;width:2px;margin-left:-1px;background:var(--brand);border-radius:2px}
-.verdict{display:flex;gap:10px;align-items:center;margin-top:16px;padding:12px 18px 12px 12px;border-radius:999px;background:var(--accent-soft);font-size:14px}
-.chip{flex:none;font-size:12px;font-weight:700;padding:4px 11px;border-radius:999px;background:var(--good-soft);color:var(--good-ink)}
-section{padding:80px 0;border-top:1px solid var(--line)}
-section,#top{scroll-margin-top:66px}
-section h2{font-size:40px;line-height:1.1;margin:10px 0 12px}
-.sub{color:var(--ink-2);font-size:17px;max-width:680px;margin:0}
-/* why install */
-.why{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:32px}
-.card{border:1px solid var(--line);border-radius:28px;padding:26px;background:var(--surface);box-shadow:var(--shadow);transition:transform .25s ease,box-shadow .25s ease}
-.card:hover{transform:translateY(-3px);box-shadow:var(--shadow-lg)}
-.card h3{font-size:18px;margin:14px 0 6px}
-.card p{margin:0;color:var(--ink-2);font-size:15px}
-.ic{display:inline-grid;place-items:center;flex:none;width:42px;height:42px;border-radius:50%;background:var(--accent-soft);color:var(--accent)}
-.ic svg{width:20px;height:20px}
-/* install */
-.dl{margin-top:32px;border:1px solid var(--line);border-radius:32px;padding:28px 30px;box-shadow:var(--shadow-lg);background:var(--surface)}
-.dl-main{display:flex;flex-wrap:wrap;align-items:center;gap:18px}
-.dl-main h3{font-size:20px;margin:0}
-.dl-main p{margin:2px 0 0;color:var(--muted);font-size:14px}
-.dl-main .btn{margin-left:auto}
-.dl-mark{flex:none;width:54px;height:54px;border-radius:50%;background:conic-gradient(from 200deg,#2e2dbf,#818cf8,#67e8f9,#2e2dbf);box-shadow:0 0 26px var(--brand-glow)}
-.btn.big{padding:15px 28px;font-size:16px}
-.dl-steps{margin:24px 0 0;padding:0;list-style:none;counter-reset:s;display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
-.dl-steps li{counter-increment:s;background:var(--surface-2);border-radius:24px;padding:16px 18px 16px 54px;position:relative;font-size:14px;color:var(--ink-2)}
-.dl-steps li::before{content:counter(s);position:absolute;left:16px;top:15px;width:26px;height:26px;border-radius:50%;background:var(--brand);color:#fff;font-weight:800;font-size:13px;display:grid;place-items:center}
-.dl-steps b{color:var(--ink)}
-.dl-foot{margin:16px 0 0;font-size:14px;color:var(--muted)} .dl-foot a{white-space:nowrap}
-.dl-other{margin:16px 0 0;padding:14px 18px;border-radius:20px;background:var(--accent-soft);font-size:14px}
-.dl.off .dl-main .btn,.dl.off .dl-steps,.dl.off .dl-foot{display:none}
-details.alt{margin-top:22px;padding:18px 24px}
-details.alt[open]{padding-bottom:28px}
-details.alt .install{margin-top:20px}
-.install{display:grid;grid-template-columns:.8fr 1.2fr;gap:40px;margin-top:32px;align-items:start}
-.need{padding:0;list-style:none;margin:0;display:grid;gap:12px}
-.need li{display:flex;gap:12px;align-items:flex-start;padding:16px 18px;border:1px solid var(--line);border-radius:24px;background:var(--surface)}
-.need b{display:block}
-.need small{color:var(--muted);font-size:14px}
-.need code{font-family:var(--mono);font-size:13px;background:var(--surface-2);padding:1px 7px;border-radius:999px}
-.term{border-radius:28px;background:#0a0d1c;color:#e7e9ee;box-shadow:var(--shadow-lg);overflow:hidden;border:1px solid rgba(165,180,252,.14)}
-.tabs{display:flex;gap:4px;padding:10px 10px 0;background:#10142a}
-.tabs button{border:0;background:transparent;color:#a3acc6;padding:9px 16px;border-radius:16px 16px 0 0;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
-.tabs button[aria-selected="true"]{background:#0a0d1c;color:#fff}
-.steps{list-style:none;margin:0;padding:22px;display:grid;gap:16px;counter-reset:s}
-.steps li{counter-increment:s}
-.steps .lbl{display:flex;align-items:center;gap:10px;font-size:14px;color:#c3cadf;margin-bottom:8px}
-.steps .lbl::before{content:counter(s);display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#4f46e5;color:#fff;font-size:12px;font-weight:800}
-.cmd{display:flex;align-items:center;gap:10px;background:#11162e;border:1px solid #232a4d;border-radius:999px;padding:8px 8px 8px 18px}
-.cmd code{flex:1;font-family:var(--mono);font-size:14px;white-space:pre-wrap;word-break:break-all;color:#fff}
-.cmd code::before{content:"> ";color:#67e8f9}
-.copy{flex:none;border:1px solid #2e3660;background:#1a2042;color:#dfe2ea;border-radius:999px;padding:6px 14px;font:inherit;font-size:13px;cursor:pointer}
-.copy:hover{background:#252c58}
-.after{margin:0 22px 22px;padding:14px 18px;border-radius:20px;background:rgba(74,222,128,.08);border:1px solid rgba(74,222,128,.22);color:#cdebdc;font-size:14px}
-.after b{color:#fff}
-.open{margin-top:16px;display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:14px;color:var(--muted)}
-.pyhelp{display:block;margin-top:6px;padding:8px 12px;border-radius:14px;background:var(--accent-soft);color:var(--ink)}
-.pyhelp:empty{display:none}
-.help{margin-top:22px;border:1px solid var(--line);border-radius:24px;padding:20px 22px;background:var(--surface)}
-.help h3{font-size:16px;margin:0 0 10px}
-.help dl{margin:0;display:grid;gap:4px}
-.help dt{font-weight:700;font-size:14px;margin-top:8px}
-.help dd{margin:0;color:var(--ink-2);font-size:14px}
-.help code,.pyhelp code{font-family:var(--mono);font-size:13px;background:var(--surface-2);padding:1px 7px;border-radius:999px}
-/* agents */
-.agents{display:flex;flex-wrap:wrap;gap:10px;margin-top:28px}
-.agent{display:inline-flex;align-items:center;gap:10px;padding:8px 18px 8px 8px;border:1px solid var(--line);border-radius:999px;font-weight:600;background:var(--surface);box-shadow:var(--shadow)}
-.agent i{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:50%;color:var(--on-agent);font-style:normal;font-size:13px;font-weight:700}
-.agent small{font-weight:500;color:var(--muted)}
-/* flow */
-.flow{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:32px;padding:0;list-style:none;counter-reset:f}
-.flow li{counter-increment:f;padding:22px;border-radius:28px;background:var(--surface-2);border:1px solid var(--line)}
-.flow li::before{content:counter(f);display:inline-grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--brand);color:#fff;font-weight:700;font-size:14px;box-shadow:0 0 14px var(--brand-glow)}
-.flow h3{font-size:17px;margin:14px 0 4px}
-.flow p{margin:0;font-size:14px;color:var(--ink-2)}
-/* faq */
-.faq{margin-top:28px;display:grid;gap:10px;max-width:820px}
-details{border:1px solid var(--line);border-radius:24px;padding:16px 22px;background:var(--surface)}
-summary{cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between;gap:12px}
-summary::-webkit-details-marker{display:none}
-summary::after{content:"+";color:var(--accent);font-weight:800}
-details[open] summary::after{content:"–"}
-details p{margin:10px 0 0;color:var(--ink-2)}
-.team{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:20px;padding:30px 34px;border-radius:36px;background:radial-gradient(120% 160% at 100% 0%,#2e2dbf 0%,#0b1024 58%,#050816 100%);color:#fff;border:1px solid rgba(129,140,248,.3);box-shadow:var(--shadow-lg)}
-.team h2{font-size:26px;margin:0 0 6px;color:#fff}
-.team p{margin:0;color:#c7cdee;max-width:620px}
-.team .btn{background:#fff;color:#0b1024}
-footer{padding:28px 0 48px;color:var(--muted);font-size:14px;border-top:1px solid var(--line)}
-footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
-@media (max-width:900px){
-  .hero,.install{grid-template-columns:1fr;gap:36px}
-  .dl-steps{grid-template-columns:1fr} .dl-main .btn{margin-left:0;width:100%;justify-content:center}
-  .hero{padding-top:44px;padding-bottom:44px}
-  .hero h1{font-size:42px}
-  .why,.flow{grid-template-columns:1fr 1fr}
-  nav a:not(.btn){display:none}
-}
-@media (max-width:560px){
-  .wrap{padding:0 18px}
-  .hero h1{font-size:34px}
-  section{padding:56px 0} section h2{font-size:30px}
-  .why,.flow{grid-template-columns:1fr}
-  .team{padding:24px;border-radius:28px}
-  .preview{padding:22px 20px 22px;border-radius:28px} .preview .net{width:calc(100% + 40px);margin:-22px -20px 6px;height:190px}
-  .verdict{border-radius:22px;align-items:flex-start}
-  .cmd{border-radius:20px}
-}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+code{font:14px/1.6 Consolas,ui-monospace,monospace;overflow-wrap:anywhere}
 
-/* ---- No boxes: content sits on the page; round shapes and soft light do the grouping. ---- */
-:root,[data-theme="light"]{--brand-line:#2e2dbf;--path:linear-gradient(90deg,transparent,rgba(46,45,191,.35) 12%,rgba(8,145,161,.35) 88%,transparent)}
-[data-theme="dark"]{--brand-line:#a5b4fc;--path:linear-gradient(90deg,transparent,rgba(129,140,248,.55) 12%,rgba(103,232,249,.45) 88%,transparent)}
-header{border-bottom:0}
-main{overflow-x:clip}
-section{border-top:0;position:relative}
-footer{border-top:0}
-/* hero example: floats, lit from behind by a soft round glow */
-.preview{background:none;border:0;box-shadow:none;padding:0;overflow:visible;border-radius:0}
-.preview::before{content:"";position:absolute;z-index:-1;left:50%;top:44%;width:120%;aspect-ratio:1;transform:translate(-50%,-50%);border-radius:50%;background:radial-gradient(closest-side,var(--brand-glow),transparent 72%);opacity:.55;pointer-events:none}
-.preview .net{width:100%;margin:0 0 6px}
-.mchart{height:auto;border:0;padding:30px 0 26px;display:block;margin-top:14px}
-.mchart .curve{display:block;width:100%;height:170px;overflow:visible}
-.mchart .pt-b{fill:var(--muted);opacity:.7}
-.mchart .pt-a{fill:var(--bg);stroke:var(--brand-line);stroke-width:2.5}
-.mchart .flag{top:2px}
-.mchart .ph{position:absolute;bottom:0;font-size:12px;color:var(--muted)}
-.mchart .ph-b{left:4px} .mchart .ph-a{right:4px;color:var(--accent);font-weight:600}
-/* why: three open items, each with a glowing orb; the middle one sits lower, like points on a curve */
-.why{gap:36px;margin-top:44px}
-.card{border:0;background:none;box-shadow:none;padding:0;border-radius:0;text-align:center}
-.card:hover{transform:none;box-shadow:none}
-.card p{max-width:32ch;margin:0 auto}
-.ic{width:46px;height:46px}
-.card .ic{width:72px;height:72px;background:radial-gradient(circle at 35% 30%,var(--surface),var(--accent-soft) 70%);box-shadow:0 0 0 1px var(--accent-ring),0 14px 36px var(--brand-glow)}
-.card .ic svg{width:28px;height:28px}
-@media (min-width:901px){.why .card:nth-child(2){transform:translateY(34px)}}
-/* install: one centered orb and one pill, then steps as points on a line */
-.dl{border:0;background:none;box-shadow:none;padding:0;border-radius:0;margin-top:40px}
-.dl-main{flex-direction:column;text-align:center;gap:14px}
-.dl-main .btn{margin:6px 0 0}
-.dl-mark{width:104px;height:104px;box-shadow:0 0 0 10px var(--accent-soft),0 0 60px var(--brand-glow)}
-@media (prefers-reduced-motion:no-preference){.dl-mark,.logo-mark,.team-orb{animation:spin 14s linear infinite}}
-@keyframes spin{to{transform:rotate(360deg)}}
-.dl-steps,.flow{position:relative;gap:28px;margin-top:48px}
-.dl-steps::before,.flow::before{content:"";position:absolute;top:16px;height:2px;left:calc(100% / var(--n) / 2);right:calc(100% / var(--n) / 2);background:var(--path);border-radius:2px}
-.dl-steps{--n:3} .flow{--n:4}
-.dl-steps li,.flow li{background:none;border:0;border-radius:0;padding:0;text-align:center;position:relative}
-.dl-steps li::before,.flow li::before{position:relative;left:auto;top:auto;display:grid;margin:0 auto 16px;width:34px;height:34px;font-size:14px;box-shadow:0 0 0 6px var(--bg),0 0 22px var(--brand-glow)}
-.flow h3{margin-top:0}
-.dl-foot{text-align:center;max-width:720px;margin:32px auto 0}
-.dl-other{border-radius:999px;text-align:center}
-/* command install: a pill to open it, then open content */
-details.alt{border:0;background:none;padding:0;margin-top:40px;text-align:center}
-details.alt > summary{display:inline-flex;padding:13px 26px;border-radius:999px;background:var(--surface-2);box-shadow:0 0 0 1px var(--line-2)}
-details.alt > summary::after{margin-left:12px}
-details.alt[open]{padding-bottom:0}
-details.alt .install{text-align:left;margin-top:36px}
-.need li{border:0;background:none;padding:6px 0;border-radius:0}
-.term{background:none;border:0;box-shadow:none;border-radius:0;overflow:visible;color:var(--ink)}
-.tabs{background:var(--surface-2);padding:5px;border-radius:999px;display:inline-flex;box-shadow:0 0 0 1px var(--line)}
-.tabs button{border-radius:999px;color:var(--muted);padding:8px 18px}
-.tabs button[aria-selected="true"]{background:var(--brand);color:#fff;box-shadow:0 4px 14px var(--brand-glow)}
-.steps{padding:22px 0 0}
-.steps .lbl{color:var(--ink-2)}
-.steps .lbl::before{background:var(--brand);box-shadow:0 0 14px var(--brand-glow)}
-.after{margin:18px 0 0;padding:0 0 0 22px;border:0;background:none;border-radius:0;color:var(--ink-2);position:relative}
-.after::before{content:"";position:absolute;left:4px;top:7px;width:9px;height:9px;border-radius:50%;background:var(--good);box-shadow:0 0 10px var(--good)}
-.after b{color:var(--ink)}
-.help{border:0;background:none;padding:0;border-radius:0;margin-top:30px}
-/* questions: no frames; a round +/– sits beside each one */
-.faq{gap:4px}
-.faq details{border:0;background:none;border-radius:0;padding:12px 0}
-.faq summary{justify-content:flex-start;align-items:center;gap:16px}
-.faq summary::after{order:-1;flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--accent-soft);box-shadow:0 0 0 1px var(--accent-ring);transition:transform .25s ease}
-.faq details[open] summary::after{transform:rotate(180deg);background:var(--brand);color:#fff}
-.faq details p{margin-left:50px}
-/* teams: an orb and open text */
-.team{background:none;border:0;box-shadow:none;border-radius:0;padding:0;color:var(--ink);justify-content:center;text-align:center;flex-direction:column;gap:18px;position:relative}
-.team::before{content:"";position:absolute;z-index:-1;left:50%;top:50%;width:min(760px,130%);aspect-ratio:1;transform:translate(-50%,-50%);border-radius:50%;background:radial-gradient(closest-side,var(--brand-glow),transparent 70%);opacity:.5;pointer-events:none}
-.team-orb{width:84px;height:84px;border-radius:50%;background:conic-gradient(from 200deg,#2e2dbf,#818cf8,#67e8f9,#2e2dbf);box-shadow:0 0 0 10px var(--accent-soft),0 0 50px var(--brand-glow)}
-.team h2{color:var(--ink);font-size:32px}
-.team p{color:var(--ink-2);margin:0 auto}
-.team .btn{background:var(--brand);color:#fff;box-shadow:0 8px 22px var(--brand-glow)} .team .btn:hover{background:var(--brand-hover);color:#fff}
-@media (max-width:900px){
-  .dl-steps::before,.flow::before{top:0;bottom:0;left:16px;right:auto;width:2px;height:auto;background:linear-gradient(180deg,transparent,var(--accent-ring) 8%,var(--accent-ring) 92%,transparent)}
-  .dl-steps li,.flow li{text-align:left;padding-left:56px}
-  .dl-steps li::before,.flow li::before{position:absolute;left:0;top:0;margin:0}
-  .why .card{text-align:left;display:grid;grid-template-columns:auto 1fr;column-gap:18px;align-items:start}
-  .why .card .ic{grid-row:span 2;width:58px;height:58px}
-  .why .card h3{margin-top:4px} .card p{margin:0}
+/* title band */
+.band{background:var(--band);color:#fff}
+.band a:not(.btn),.band nav button{color:#fff}
+.band :focus-visible{outline-color:#fff}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px 28px;padding-block:20px}
+.logo{margin:0 auto 0 0;font-size:24px;letter-spacing:.04em;text-decoration:none}
+nav button{background:none;border:0;padding:0;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:64px;align-items:center;padding-block:56px 88px}
+.hero>:first-child p{color:#d9d8f3;font-size:19px;max-width:34em}
+.hero .btn{margin-top:14px;background:#fff;color:#23215f}
+.hero>:first-child .small{font-size:15px;margin:18px 0 0}
+.card{background:var(--bg);color:var(--ink);border-radius:14px;padding:28px}
+.card p.muted{font-size:14px;margin-bottom:4px}
+.card .big{font-size:27px;margin-bottom:20px}
+.bars{display:flex;align-items:flex-end;gap:5px;height:150px;border-bottom:1px solid var(--control)}
+.bars i{flex:1;background:var(--bar);border-radius:3px 3px 0 0}
+.bars i.a{background:var(--accent)}
+.bars i.gap{flex:0 0 1px;height:100%;margin-inline:5px;background:var(--control);border-radius:0}
+.sides{display:flex;font-size:14px;color:var(--muted);padding-top:8px;margin-bottom:18px}
+.sides span{flex:1}
+.two{display:flex;border-top:1px solid var(--line);padding-top:16px;margin:0}
+.two div{flex:1}
+.two dt{font-size:14px;color:var(--muted)}
+.two dd{margin:0;font-size:26px;font-weight:300}
+
+/* content */
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:40px;margin:28px 0 0;padding:28px 0 0;border-top:1px solid var(--line);list-style:none}
+.three p{margin:0;color:var(--muted)}
+.box{border:1px solid var(--line);border-radius:14px;margin-top:24px;overflow:hidden}
+.box-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;padding:28px;background:var(--soft)}
+.box-top h3,.box-top p{margin:0}
+.box ol{margin:0;padding:24px 28px 24px 50px}
+.box li+li{margin-top:10px}
+.box>p{padding:0 28px;margin-bottom:24px}
+.off .box-top,.off ol,.off .win{display:none}
+.off .other{padding-top:24px}
+details{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;padding:18px 0}
+summary:hover{color:var(--accent)}
+details>p{color:var(--muted);max-width:46em;padding-bottom:8px}
+#cmd-install{margin-top:20px}
+.tabs{display:flex;gap:8px;margin:8px 0 20px}
+.tabs button{min-height:42px;padding:6px 20px;border:1px solid var(--control);border-radius:999px;background:none;font-weight:600;transition:background-color .2s ease,color .2s ease}
+.tabs [aria-selected=true]{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.steps{padding-left:22px;margin:0 0 20px}
+.steps li{margin-bottom:16px}
+.cmd{display:flex;align-items:center;gap:12px;margin-top:6px;padding:8px 8px 8px 20px;background:var(--soft);border-radius:26px}
+.cmd code{flex:1}
+.copy{flex:none;min-height:40px;min-width:76px;padding:4px 14px;background:var(--bg);border:1px solid var(--control);border-radius:999px;font-size:15px;transition:border-color .2s ease}
+.help dt{font-weight:600}
+.help dd{margin:0 0 14px;color:var(--muted)}
+footer{margin-top:88px;border-top:1px solid var(--line)}
+footer .in{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24px;padding-block:28px;font-size:15px;color:var(--muted)}
+
+@media (max-width:820px){
+  .hero{grid-template-columns:minmax(0,1fr);gap:40px;padding-block:28px 56px}
+  .three{grid-template-columns:minmax(0,1fr);gap:24px}
+  section{padding-top:56px}
 }
-.pyhelp{background:none;padding:0 0 0 14px;border-radius:0;position:relative;color:var(--ink-2)} .pyhelp::before{content:"";position:absolute;left:0;top:8px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
-@media (max-width:560px){.faq details p{margin-left:0}.team h2{font-size:26px}}
-
-/* Smooth hero background: soft light blobs drifting slowly over the base colour, plus a fine grain. */
-.aurora{position:absolute;inset:0;overflow:hidden;z-index:-2;background:var(--au-base)}
-.aurora i{position:absolute;border-radius:50%;filter:blur(70px);opacity:var(--au-o);will-change:transform}
-.aurora i:nth-child(1){width:62vmax;height:62vmax;left:-18vmax;top:-26vmax;background:var(--au-1);animation:au1 26s ease-in-out infinite alternate}
-.aurora i:nth-child(2){width:52vmax;height:52vmax;right:-16vmax;top:-12vmax;background:var(--au-2);animation:au2 32s ease-in-out infinite alternate}
-.aurora i:nth-child(3){width:44vmax;height:44vmax;left:30%;bottom:-30vmax;background:var(--au-3);animation:au3 28s ease-in-out infinite alternate}
-.aurora i:nth-child(4){width:30vmax;height:30vmax;right:18%;top:30%;background:var(--au-4);animation:au4 22s ease-in-out infinite alternate}
-.aurora::after{content:"";position:absolute;inset:0;opacity:var(--au-grain);mix-blend-mode:overlay;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
-@keyframes au1{to{transform:translate(14vmax,10vmax) scale(1.15)}}
-@keyframes au2{to{transform:translate(-12vmax,14vmax) scale(.9)}}
-@keyframes au3{to{transform:translate(-16vmax,-8vmax) scale(1.2)}}
-@keyframes au4{to{transform:translate(10vmax,-12vmax) scale(1.3)}}
-@media (prefers-reduced-motion:reduce){.aurora i{animation:none}}
-[data-theme="dark"]{--au-base:#050816;--au-1:radial-gradient(closest-side,#2e2dbf,transparent);--au-2:radial-gradient(closest-side,#4f46e5,transparent);--au-3:radial-gradient(closest-side,#0e7490,transparent);--au-4:radial-gradient(closest-side,#7c3aed,transparent);--au-o:.85;--au-grain:.08;--au-fade:linear-gradient(180deg,transparent 60%,#050816)}
-[data-theme="light"]{--au-base:#f7f8ff;--au-1:radial-gradient(closest-side,#c7c9ff,transparent);--au-2:radial-gradient(closest-side,#a5b4fc,transparent);--au-3:radial-gradient(closest-side,#a5f3fc,transparent);--au-4:radial-gradient(closest-side,#ddd6fe,transparent);--au-o:.9;--au-grain:.05;--au-fade:linear-gradient(180deg,transparent 60%,#ffffff)}
-
-/* first screen */
-.top{position:relative;isolation:isolate;overflow:hidden;padding:0;min-height:calc(100vh - 66px);display:flex;flex-direction:column;justify-content:center;margin-top:-66px;padding-top:66px}
-header{background:transparent;backdrop-filter:none;transition:background .3s ease,backdrop-filter .3s ease}
-header.scrolled{background:var(--topbar);backdrop-filter:saturate(1.5) blur(14px)}
-.hero{position:relative;z-index:1;grid-template-columns:1fr 1fr;padding-top:56px;padding-bottom:40px}
-.hero-net{display:block;width:118%;height:300px;margin:-40px -9% -24px;-webkit-mask-image:radial-gradient(closest-side,#000 60%,transparent);mask-image:radial-gradient(closest-side,#000 60%,transparent)}
-.hero-mark{display:flex;flex-direction:column;align-items:center}
-.logo-svg{height:32px}
-.wordmark{width:100%;max-width:520px;height:auto;overflow:visible;color:var(--ink)}
-[data-theme="light"] .wordmark{color:#0b1024}
-/* sliding strip */
-.slides{position:relative;z-index:1;display:grid;gap:12px;padding:28px 0 48px;margin-top:-20px;-webkit-mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent);mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent)}
-/* clip the strips only left and right, so the pills' outlines and shadows are never cut at the top or bottom */
-.lane{overflow:hidden;padding:4px 0 30px;margin:-4px 0 -30px}
-@supports (overflow:clip){.lane{overflow:visible;overflow-x:clip;padding:0;margin:0}}
-.lane{min-width:0}
-.track{display:flex;width:max-content;animation:slide 46s linear infinite}
-/* one set of pills per span; the space after each set is part of the set, so one loop moves exactly one set */
-.set{flex:none;display:flex;gap:12px;padding-right:12px}
-.lane.rev .track{animation-duration:58s;animation-direction:reverse}
-@keyframes slide{to{transform:translateX(var(--shift,-33.333%))}}
-.lane.rev .track{animation-name:slide2} @keyframes slide2{to{transform:translateX(var(--shift,-50%))}}
-.slides .agent{flex:none;background:var(--surface);backdrop-filter:blur(8px);white-space:nowrap}
-[data-theme="dark"] .slides .agent{background:rgba(11,16,36,.6)}
-.tok{flex:none;display:inline-flex;align-items:center;padding:8px 18px;border-radius:999px;font:500 14px var(--mono);color:var(--ink-2);background:var(--accent-soft);box-shadow:0 0 0 1px var(--accent-ring);white-space:nowrap}
-.tok::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--accent);margin-right:10px;box-shadow:0 0 10px var(--brand-glow)}
-/* the example, now its own section */
-.see{display:grid;grid-template-columns:.9fr 1.1fr;gap:56px;align-items:center}
-.see .preview{max-width:560px;justify-self:end;width:100%}
-/* scroll reveal: rises in from soft to sharp */
-.js [data-reveal]{opacity:0;transform:translateY(28px);filter:blur(8px);transition:opacity .8s cubic-bezier(.2,.7,.2,1) var(--d,0s),transform .8s cubic-bezier(.2,.7,.2,1) var(--d,0s),filter .8s ease var(--d,0s)}
-.js [data-reveal].in{opacity:1;transform:none;filter:none}
-@media (prefers-reduced-motion:reduce){.js [data-reveal]{opacity:1;transform:none;filter:none;transition:none}.track{animation:none}}
-@media (max-width:900px){
-  .top{min-height:0}
-  .hero{grid-template-columns:1fr;padding-top:36px}
-  .hero-mark{order:-1}
-  .wordmark{max-width:300px}
-  .hero-net{width:100%;height:200px;margin:-20px 0 -10px}
-  .see{grid-template-columns:1fr;gap:28px}
-  .see .preview{justify-self:stretch}
+@media (max-width:480px){
+  .in{padding-inline:18px}
+  nav{gap:8px 18px;font-size:15px}
+  .box-top .btn,.hero .btn{width:100%}
+  .card,.box-top{padding:22px}
+  .box ol{padding:22px 22px 22px 42px}
+  .box>p{padding-inline:22px}
 }
-.logo-svg{height:28px;width:auto;overflow:visible;color:var(--ink)}
-/* the dots sweep in from the left when the page opens */
-@media (prefers-reduced-motion:no-preference){.wordmark{animation:sweep 1.6s cubic-bezier(.2,.7,.2,1) .2s both}.logo-svg{animation:sweep 1.2s cubic-bezier(.2,.7,.2,1) both}}
-@keyframes sweep{from{clip-path:inset(-10% 100% -10% 0);opacity:.2}to{clip-path:inset(-10% -2% -10% 0);opacity:1}}
-
-/* Pinned hero background: a still picture of clouds and circuit traces that stays put while the first
-   screen scrolls over it. clip-path keeps the pinned layer inside this section. */
-.top{clip-path:inset(0)}
-.aurora{position:fixed;inset:0 0 auto 0;height:100vh;height:100lvh}
-.circuit{position:absolute;inset:0;width:100%;height:100%;display:block}
-.top::after{content:"";position:absolute;left:0;right:0;bottom:0;height:34%;z-index:-1;pointer-events:none;background:var(--top-fade)}
-[data-theme="dark"]{--top-fade:linear-gradient(180deg,rgba(5,8,22,0),#050816 82%)}
-[data-theme="light"]{--top-fade:linear-gradient(180deg,rgba(255,255,255,0),#ffffff 82%)}
-
-/* Install: on wider screens the download sits in one row (orb, name, button) and the jump skips most of the
-   empty space above, so "Get VCA" lands with the button and all three steps on screen, even at 125% scaling. */
-@media (min-width:900px){
-  #install{scroll-margin-top:26px}
-  #install .dl{margin-top:34px}
-  #install .dl-main{flex-direction:row;flex-wrap:nowrap;justify-content:center;text-align:left;gap:26px}
-  #install .dl-mark{width:76px;height:76px;box-shadow:0 0 0 8px var(--accent-soft),0 0 44px var(--brand-glow)}
-  #install .dl-main .btn{margin:0 0 0 18px}
-  #install .dl-steps{margin-top:40px}
-}
-@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 <script>
 /* Pick the theme before the page paints: the one chosen here before, else the computer's setting. */
 (function () { var t; try { t = localStorage.getItem('vca-site-theme'); } catch (e) {}
-  if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-  document.documentElement.dataset.theme = t; document.documentElement.classList.add('js'); })();
+  if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  document.documentElement.dataset.theme = t; })();
 </script>
 </head>
 <body>
-<a class="skip" href="#install">Skip to install</a>
-<header>
-  <div class="wrap bar">
-    <a class="logo" href="#top" aria-label="VCA home"><svg class="logo-svg" viewBox="0 0 560 220" aria-hidden="true"><circle cx="14" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="40" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="144" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="170" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="248" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="274" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="300" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="456" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="482" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="14" cy="37" r="3.1" fill="#4f46e5"/><circle cx="27" cy="37" r="3.2" fill="#4f46e5"/><circle cx="40" cy="37" r="3.3" fill="#4f46e5"/><circle cx="53" cy="37" r="1.3" fill="currentColor" opacity=".25"/><circle cx="131" cy="37" r="1.3" fill="currentColor" opacity=".25"/><circle cx="144" cy="37" r="3.9" fill="#4f46e5"/><circle cx="157" cy="37" r="4.0" fill="#4f46e5"/><circle cx="183" cy="37" r="1.3" fill="currentColor" opacity=".25"/><circle cx="209" cy="37" r="1.3" fill="currentColor" opacity=".25"/><circle cx="235" cy="37" r="4.5" fill="#818cf8"/><circle cx="248" cy="37" r="4.6" fill="#818cf8"/><circle cx="261" cy="37" r="4.7" fill="#818cf8"/><circle cx="274" cy="37" r="4.8" fill="#818cf8"/><circle cx="287" cy="37" r="4.9" fill="#818cf8"/><circle cx="300" cy="37" r="5.0" fill="#818cf8"/><circle cx="313" cy="37" r="5.1" fill="#818cf8"/><circle cx="339" cy="37" r="1.3" fill="currentColor" opacity=".25"/><circle cx="443" cy="37" r="5.9" fill="#67e8f9"/><circle cx="456" cy="37" r="6.0" fill="#67e8f9"/><circle cx="469" cy="37" r="6.1" fill="#67e8f9"/><circle cx="14" cy="50" r="3.1" fill="#4f46e5"/><circle cx="27" cy="50" r="3.2" fill="#4f46e5"/><circle cx="40" cy="50" r="3.3" fill="#4f46e5"/><circle cx="66" cy="50" r="1.3" fill="currentColor" opacity=".25"/><circle cx="118" cy="50" r="1.3" fill="currentColor" opacity=".25"/><circle cx="131" cy="50" r="3.9" fill="#4f46e5"/><circle cx="144" cy="50" r="3.9" fill="#4f46e5"/><circle cx="157" cy="50" r="4.0" fill="#4f46e5"/><circle cx="170" cy="50" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="50" r="1.3" fill="currentColor" opacity=".25"/><circle cx="222" cy="50" r="4.5" fill="#818cf8"/><circle cx="235" cy="50" r="4.5" fill="#818cf8"/><circle cx="248" cy="50" r="4.6" fill="#818cf8"/><circle cx="261" cy="50" r="4.7" fill="#818cf8"/><circle cx="274" cy="50" r="4.8" fill="#818cf8"/><circle cx="287" cy="50" r="4.9" fill="#818cf8"/><circle cx="300" cy="50" r="5.0" fill="#818cf8"/><circle cx="313" cy="50" r="5.1" fill="#818cf8"/><circle cx="326" cy="50" r="5.1" fill="#818cf8"/><circle cx="352" cy="50" r="1.3" fill="currentColor" opacity=".25"/><circle cx="430" cy="50" r="1.3" fill="currentColor" opacity=".25"/><circle cx="443" cy="50" r="5.9" fill="#67e8f9"/><circle cx="456" cy="50" r="6.0" fill="#67e8f9"/><circle cx="469" cy="50" r="6.1" fill="#67e8f9"/><circle cx="482" cy="50" r="6.2" fill="#67e8f9"/><circle cx="27" cy="63" r="3.2" fill="#4f46e5"/><circle cx="40" cy="63" r="3.3" fill="#4f46e5"/><circle cx="53" cy="63" r="3.3" fill="#4f46e5"/><circle cx="131" cy="63" r="3.9" fill="#4f46e5"/><circle cx="144" cy="63" r="3.9" fill="#4f46e5"/><circle cx="157" cy="63" r="4.0" fill="#4f46e5"/><circle cx="209" cy="63" r="4.4" fill="#818cf8"/><circle cx="222" cy="63" r="4.5" fill="#818cf8"/><circle cx="235" cy="63" r="4.5" fill="#818cf8"/><circle cx="248" cy="63" r="4.6" fill="#818cf8"/><circle cx="261" cy="63" r="4.7" fill="#818cf8"/><circle cx="274" cy="63" r="4.8" fill="#818cf8"/><circle cx="287" cy="63" r="4.9" fill="#818cf8"/><circle cx="300" cy="63" r="5.0" fill="#818cf8"/><circle cx="313" cy="63" r="5.1" fill="#818cf8"/><circle cx="326" cy="63" r="5.1" fill="#818cf8"/><circle cx="339" cy="63" r="5.2" fill="#818cf8"/><circle cx="417" cy="63" r="1.3" fill="currentColor" opacity=".25"/><circle cx="443" cy="63" r="5.9" fill="#67e8f9"/><circle cx="456" cy="63" r="6.0" fill="#67e8f9"/><circle cx="469" cy="63" r="6.1" fill="#67e8f9"/><circle cx="482" cy="63" r="6.2" fill="#67e8f9"/><circle cx="495" cy="63" r="1.3" fill="currentColor" opacity=".25"/><circle cx="14" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="27" cy="76" r="3.2" fill="#4f46e5"/><circle cx="40" cy="76" r="3.3" fill="#4f46e5"/><circle cx="53" cy="76" r="3.3" fill="#4f46e5"/><circle cx="66" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="118" cy="76" r="3.8" fill="#4f46e5"/><circle cx="131" cy="76" r="3.9" fill="#4f46e5"/><circle cx="144" cy="76" r="3.9" fill="#4f46e5"/><circle cx="157" cy="76" r="4.0" fill="#4f46e5"/><circle cx="170" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="76" r="4.3" fill="#818cf8"/><circle cx="209" cy="76" r="4.4" fill="#818cf8"/><circle cx="222" cy="76" r="4.5" fill="#818cf8"/><circle cx="235" cy="76" r="4.5" fill="#818cf8"/><circle cx="248" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="274" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="300" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="313" cy="76" r="5.1" fill="#818cf8"/><circle cx="326" cy="76" r="5.1" fill="#818cf8"/><circle cx="339" cy="76" r="5.2" fill="#818cf8"/><circle cx="352" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="430" cy="76" r="5.8" fill="#67e8f9"/><circle cx="443" cy="76" r="5.9" fill="#67e8f9"/><circle cx="456" cy="76" r="6.0" fill="#67e8f9"/><circle cx="469" cy="76" r="6.1" fill="#67e8f9"/><circle cx="482" cy="76" r="6.2" fill="#67e8f9"/><circle cx="508" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="27" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="40" cy="89" r="3.3" fill="#4f46e5"/><circle cx="53" cy="89" r="3.3" fill="#4f46e5"/><circle cx="66" cy="89" r="3.4" fill="#4f46e5"/><circle cx="79" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="105" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="118" cy="89" r="3.8" fill="#4f46e5"/><circle cx="131" cy="89" r="3.9" fill="#4f46e5"/><circle cx="144" cy="89" r="3.9" fill="#4f46e5"/><circle cx="157" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="183" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="89" r="4.3" fill="#818cf8"/><circle cx="209" cy="89" r="4.4" fill="#818cf8"/><circle cx="222" cy="89" r="4.5" fill="#818cf8"/><circle cx="235" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="313" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="339" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="417" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="430" cy="89" r="5.8" fill="#67e8f9"/><circle cx="443" cy="89" r="5.9" fill="#67e8f9"/><circle cx="456" cy="89" r="6.0" fill="#67e8f9"/><circle cx="469" cy="89" r="6.1" fill="#67e8f9"/><circle cx="482" cy="89" r="6.2" fill="#67e8f9"/><circle cx="495" cy="89" r="6.3" fill="#67e8f9"/><circle cx="40" cy="102" r="3.3" fill="#4f46e5"/><circle cx="53" cy="102" r="3.3" fill="#4f46e5"/><circle cx="66" cy="102" r="3.4" fill="#4f46e5"/><circle cx="92" cy="102" r="1.3" fill="currentColor" opacity=".25"/><circle cx="105" cy="102" r="3.7" fill="#4f46e5"/><circle cx="118" cy="102" r="3.8" fill="#4f46e5"/><circle cx="131" cy="102" r="3.9" fill="#4f46e5"/><circle cx="144" cy="102" r="3.9" fill="#4f46e5"/><circle cx="196" cy="102" r="4.3" fill="#818cf8"/><circle cx="209" cy="102" r="4.4" fill="#818cf8"/><circle cx="222" cy="102" r="4.5" fill="#818cf8"/><circle cx="404" cy="102" r="1.3" fill="currentColor" opacity=".25"/><circle cx="417" cy="102" r="5.7" fill="#67e8f9"/><circle cx="430" cy="102" r="5.8" fill="#67e8f9"/><circle cx="443" cy="102" r="5.9" fill="#67e8f9"/><circle cx="456" cy="102" r="6.0" fill="#67e8f9"/><circle cx="469" cy="102" r="6.1" fill="#67e8f9"/><circle cx="482" cy="102" r="6.2" fill="#67e8f9"/><circle cx="495" cy="102" r="6.3" fill="#67e8f9"/><circle cx="508" cy="102" r="1.3" fill="currentColor" opacity=".25"/><circle cx="27" cy="115" r="1.3" fill="currentColor" opacity=".25"/><circle cx="40" cy="115" r="3.3" fill="#4f46e5"/><circle cx="53" cy="115" r="3.3" fill="#4f46e5"/><circle cx="66" cy="115" r="3.4" fill="#4f46e5"/><circle cx="79" cy="115" r="3.5" fill="#4f46e5"/><circle cx="105" cy="115" r="3.7" fill="#4f46e5"/><circle cx="118" cy="115" r="3.8" fill="#4f46e5"/><circle cx="131" cy="115" r="3.9" fill="#4f46e5"/><circle cx="183" cy="115" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="115" r="4.3" fill="#818cf8"/><circle cx="209" cy="115" r="4.4" fill="#818cf8"/><circle cx="222" cy="115" r="4.5" fill="#818cf8"/><circle cx="235" cy="115" r="1.3" fill="currentColor" opacity=".25"/><circle cx="417" cy="115" r="5.7" fill="#67e8f9"/><circle cx="430" cy="115" r="5.8" fill="#67e8f9"/><circle cx="443" cy="115" r="5.9" fill="#67e8f9"/><circle cx="469" cy="115" r="1.3" fill="currentColor" opacity=".25"/><circle cx="482" cy="115" r="6.2" fill="#67e8f9"/><circle cx="495" cy="115" r="6.3" fill="#67e8f9"/><circle cx="508" cy="115" r="6.3" fill="#67e8f9"/><circle cx="521" cy="115" r="1.3" fill="currentColor" opacity=".25"/><circle cx="40" cy="128" r="1.3" fill="currentColor" opacity=".25"/><circle cx="53" cy="128" r="3.3" fill="#4f46e5"/><circle cx="66" cy="128" r="3.4" fill="#4f46e5"/><circle cx="79" cy="128" r="3.5" fill="#4f46e5"/><circle cx="92" cy="128" r="1.3" fill="currentColor" opacity=".25"/><circle cx="105" cy="128" r="3.7" fill="#4f46e5"/><circle cx="118" cy="128" r="3.8" fill="#4f46e5"/><circle cx="131" cy="128" r="3.9" fill="#4f46e5"/><circle cx="144" cy="128" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="128" r="4.3" fill="#818cf8"/><circle cx="209" cy="128" r="4.4" fill="#818cf8"/><circle cx="222" cy="128" r="4.5" fill="#818cf8"/><circle cx="404" cy="128" r="5.7" fill="#67e8f9"/><circle cx="417" cy="128" r="5.7" fill="#67e8f9"/><circle cx="430" cy="128" r="5.8" fill="#67e8f9"/><circle cx="443" cy="128" r="5.9" fill="#67e8f9"/><circle cx="456" cy="128" r="1.3" fill="currentColor" opacity=".25"/><circle cx="482" cy="128" r="6.2" fill="#67e8f9"/><circle cx="495" cy="128" r="6.3" fill="#67e8f9"/><circle cx="508" cy="128" r="6.3" fill="#67e8f9"/><circle cx="53" cy="141" r="3.3" fill="#4f46e5"/><circle cx="66" cy="141" r="3.4" fill="#4f46e5"/><circle cx="79" cy="141" r="3.5" fill="#4f46e5"/><circle cx="92" cy="141" r="3.6" fill="#4f46e5"/><circle cx="105" cy="141" r="3.7" fill="#4f46e5"/><circle cx="118" cy="141" r="3.8" fill="#4f46e5"/><circle cx="131" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="183" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="141" r="4.3" fill="#818cf8"/><circle cx="209" cy="141" r="4.4" fill="#818cf8"/><circle cx="222" cy="141" r="4.5" fill="#818cf8"/><circle cx="235" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="313" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="339" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="391" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="404" cy="141" r="5.7" fill="#67e8f9"/><circle cx="417" cy="141" r="5.7" fill="#67e8f9"/><circle cx="430" cy="141" r="5.8" fill="#67e8f9"/><circle cx="443" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="469" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="482" cy="141" r="6.2" fill="#67e8f9"/><circle cx="495" cy="141" r="6.3" fill="#67e8f9"/><circle cx="508" cy="141" r="6.3" fill="#67e8f9"/><circle cx="521" cy="141" r="6.4" fill="#67e8f9"/><circle cx="40" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="66" cy="154" r="3.4" fill="#4f46e5"/><circle cx="79" cy="154" r="3.5" fill="#4f46e5"/><circle cx="92" cy="154" r="3.6" fill="#4f46e5"/><circle cx="105" cy="154" r="3.7" fill="#4f46e5"/><circle cx="118" cy="154" r="3.8" fill="#4f46e5"/><circle cx="196" cy="154" r="4.3" fill="#818cf8"/><circle cx="209" cy="154" r="4.4" fill="#818cf8"/><circle cx="222" cy="154" r="4.5" fill="#818cf8"/><circle cx="235" cy="154" r="4.5" fill="#818cf8"/><circle cx="248" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="274" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="300" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="313" cy="154" r="5.1" fill="#818cf8"/><circle cx="326" cy="154" r="5.1" fill="#818cf8"/><circle cx="339" cy="154" r="5.2" fill="#818cf8"/><circle cx="352" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="378" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="404" cy="154" r="5.7" fill="#67e8f9"/><circle cx="417" cy="154" r="5.7" fill="#67e8f9"/><circle cx="430" cy="154" r="5.8" fill="#67e8f9"/><circle cx="482" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="495" cy="154" r="6.3" fill="#67e8f9"/><circle cx="508" cy="154" r="6.3" fill="#67e8f9"/><circle cx="521" cy="154" r="6.4" fill="#67e8f9"/><circle cx="534" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="53" cy="167" r="1.3" fill="currentColor" opacity=".25"/><circle cx="66" cy="167" r="3.4" fill="#4f46e5"/><circle cx="79" cy="167" r="3.5" fill="#4f46e5"/><circle cx="92" cy="167" r="3.6" fill="#4f46e5"/><circle cx="105" cy="167" r="3.7" fill="#4f46e5"/><circle cx="118" cy="167" r="3.8" fill="#4f46e5"/><circle cx="131" cy="167" r="1.3" fill="currentColor" opacity=".25"/><circle cx="209" cy="167" r="4.4" fill="#818cf8"/><circle cx="222" cy="167" r="4.5" fill="#818cf8"/><circle cx="235" cy="167" r="4.5" fill="#818cf8"/><circle cx="248" cy="167" r="4.6" fill="#818cf8"/><circle cx="261" cy="167" r="4.7" fill="#818cf8"/><circle cx="274" cy="167" r="4.8" fill="#818cf8"/><circle cx="287" cy="167" r="4.9" fill="#818cf8"/><circle cx="300" cy="167" r="5.0" fill="#818cf8"/><circle cx="313" cy="167" r="5.1" fill="#818cf8"/><circle cx="326" cy="167" r="5.1" fill="#818cf8"/><circle cx="339" cy="167" r="5.2" fill="#818cf8"/><circle cx="391" cy="167" r="5.6" fill="#67e8f9"/><circle cx="404" cy="167" r="5.7" fill="#67e8f9"/><circle cx="417" cy="167" r="5.7" fill="#67e8f9"/><circle cx="443" cy="167" r="1.3" fill="currentColor" opacity=".25"/><circle cx="495" cy="167" r="6.3" fill="#67e8f9"/><circle cx="508" cy="167" r="6.3" fill="#67e8f9"/><circle cx="521" cy="167" r="6.4" fill="#67e8f9"/><circle cx="547" cy="167" r="1.3" fill="currentColor" opacity=".25"/><circle cx="66" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="79" cy="180" r="3.5" fill="#4f46e5"/><circle cx="92" cy="180" r="3.6" fill="#4f46e5"/><circle cx="105" cy="180" r="3.7" fill="#4f46e5"/><circle cx="118" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="222" cy="180" r="4.5" fill="#818cf8"/><circle cx="235" cy="180" r="4.5" fill="#818cf8"/><circle cx="248" cy="180" r="4.6" fill="#818cf8"/><circle cx="261" cy="180" r="4.7" fill="#818cf8"/><circle cx="274" cy="180" r="4.8" fill="#818cf8"/><circle cx="287" cy="180" r="4.9" fill="#818cf8"/><circle cx="300" cy="180" r="5.0" fill="#818cf8"/><circle cx="313" cy="180" r="5.1" fill="#818cf8"/><circle cx="326" cy="180" r="5.1" fill="#818cf8"/><circle cx="352" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="378" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="391" cy="180" r="5.6" fill="#67e8f9"/><circle cx="404" cy="180" r="5.7" fill="#67e8f9"/><circle cx="417" cy="180" r="5.7" fill="#67e8f9"/><circle cx="430" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="482" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="508" cy="180" r="6.3" fill="#67e8f9"/><circle cx="521" cy="180" r="6.4" fill="#67e8f9"/><circle cx="534" cy="180" r="6.5" fill="#67e8f9"/><circle cx="79" cy="193" r="3.5" fill="#4f46e5"/><circle cx="92" cy="193" r="3.6" fill="#4f46e5"/><circle cx="105" cy="193" r="3.7" fill="#4f46e5"/><circle cx="209" cy="193" r="1.3" fill="currentColor" opacity=".25"/><circle cx="235" cy="193" r="4.5" fill="#818cf8"/><circle cx="248" cy="193" r="4.6" fill="#818cf8"/><circle cx="261" cy="193" r="4.7" fill="#818cf8"/><circle cx="274" cy="193" r="4.8" fill="#818cf8"/><circle cx="287" cy="193" r="4.9" fill="#818cf8"/><circle cx="300" cy="193" r="5.0" fill="#818cf8"/><circle cx="313" cy="193" r="5.1" fill="#818cf8"/><circle cx="339" cy="193" r="1.3" fill="currentColor" opacity=".25"/><circle cx="391" cy="193" r="5.6" fill="#67e8f9"/><circle cx="404" cy="193" r="5.7" fill="#67e8f9"/><circle cx="417" cy="193" r="5.7" fill="#67e8f9"/><circle cx="495" cy="193" r="1.3" fill="currentColor" opacity=".25"/><circle cx="508" cy="193" r="6.3" fill="#67e8f9"/><circle cx="521" cy="193" r="6.4" fill="#67e8f9"/><circle cx="534" cy="193" r="6.5" fill="#67e8f9"/><circle cx="547" cy="193" r="1.3" fill="currentColor" opacity=".25"/><circle cx="66" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="92" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="248" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="274" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="300" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="378" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="404" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="508" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="534" cy="206" r="1.3" fill="currentColor" opacity=".25"/></svg></a>
+<header class="band" id="top">
+  <div class="in">
     <nav aria-label="Page">
-      <a href="#how">How it works</a>
+      <a class="logo" href="#top">VCA</a>
+      <a href="#install">Download</a>
       <a href="#faq">Questions</a>
-      <a class="btn primary" href="#install">Get VCA</a>
-      <button id="theme-btn" class="theme-btn" type="button" aria-label="Switch theme">
-        <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
-        <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg>
-      </button>
+      <button id="theme-btn" type="button">Dark mode</button>
     </nav>
+    <div class="hero">
+      <div>
+        <h1>Did your AI setup changes help?</h1>
+        <p>VCA shows how your project did before and after each change to files like AGENTS.md and CLAUDE.md.</p>
+        <a class="btn" href="#install">Get VCA</a>
+        <p class="small">Free. No account. Nothing is uploaded.</p>
+      </div>
+      <div class="card" role="img" aria-label="Example: tasks finished per week rose from 2.1 to 3.4 after a change. Example numbers, not real data.">
+        <p class="muted">Example: you added a review skill</p>
+        <p class="big">Tasks got faster</p>
+        <div class="bars"><i style="height:38%"></i><i style="height:52%"></i><i style="height:30%"></i><i style="height:45%"></i><i style="height:56%"></i><i style="height:42%"></i><i class="gap"></i><i class="a" style="height:60%"></i><i class="a" style="height:74%"></i><i class="a" style="height:66%"></i><i class="a" style="height:88%"></i><i class="a" style="height:80%"></i><i class="a" style="height:96%"></i></div>
+        <div class="sides"><span>6 weeks before</span><span>6 weeks after</span></div>
+        <dl class="two"><div><dt>Tasks a week</dt><dd>2.1 → 3.4</dd></div><div><dt>Time per task</dt><dd>9 → 6 hours</dd></div></dl>
+      </div>
+    </div>
   </div>
 </header>
 
-<main id="top">
-  <section class="top" aria-label="Introduction">
-    <div class="aurora" aria-hidden="true"><canvas class="circuit"></canvas></div>
-    <div class="wrap hero">
-    <div class="hero-text" data-reveal>
-      <span class="eyebrow">Free · open source · runs on your computer</span>
-      <h1>Did your AI setup changes help you ship faster?</h1>
-      <p class="lead">See what happened to your delivery after each change to AGENTS.md, CLAUDE.md, a skill or a rule, and how your project is going day by day: what landed, what it cost, and what’s stuck.</p>
-      <div class="cta">
-        <a class="btn primary" href="#install">Get VCA, free →</a>
-        <a class="btn ghost" href="#how">See how it works</a>
-      </div>
-      <ul class="facts">
-        <li>Reads Claude Code, Codex, Cursor and OpenCode</li>
-        <li>Nothing uploaded</li>
-        <li>No account</li>
-      </ul>
-    </div>
-      <div class="hero-mark" data-reveal style="--d:.15s"><canvas class="hero-net" aria-hidden="true"></canvas><svg class="wordmark" viewBox="0 0 560 220" role="img" aria-label="VCA"><circle cx="14" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="40" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="144" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="170" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="248" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="274" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="300" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="456" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="482" cy="24" r="1.3" fill="currentColor" opacity=".25"/><circle cx="14" cy="37" r="3.1" fill="#4f46e5"/><circle cx="27" cy="37" r="3.2" fill="#4f46e5"/><circle cx="40" cy="37" r="3.3" fill="#4f46e5"/><circle cx="53" cy="37" r="1.3" fill="currentColor" opacity=".25"/><circle cx="131" cy="37" r="1.3" fill="currentColor" opacity=".25"/><circle cx="144" cy="37" r="3.9" fill="#4f46e5"/><circle cx="157" cy="37" r="4.0" fill="#4f46e5"/><circle cx="183" cy="37" r="1.3" fill="currentColor" opacity=".25"/><circle cx="209" cy="37" r="1.3" fill="currentColor" opacity=".25"/><circle cx="235" cy="37" r="4.5" fill="#818cf8"/><circle cx="248" cy="37" r="4.6" fill="#818cf8"/><circle cx="261" cy="37" r="4.7" fill="#818cf8"/><circle cx="274" cy="37" r="4.8" fill="#818cf8"/><circle cx="287" cy="37" r="4.9" fill="#818cf8"/><circle cx="300" cy="37" r="5.0" fill="#818cf8"/><circle cx="313" cy="37" r="5.1" fill="#818cf8"/><circle cx="339" cy="37" r="1.3" fill="currentColor" opacity=".25"/><circle cx="443" cy="37" r="5.9" fill="#67e8f9"/><circle cx="456" cy="37" r="6.0" fill="#67e8f9"/><circle cx="469" cy="37" r="6.1" fill="#67e8f9"/><circle cx="14" cy="50" r="3.1" fill="#4f46e5"/><circle cx="27" cy="50" r="3.2" fill="#4f46e5"/><circle cx="40" cy="50" r="3.3" fill="#4f46e5"/><circle cx="66" cy="50" r="1.3" fill="currentColor" opacity=".25"/><circle cx="118" cy="50" r="1.3" fill="currentColor" opacity=".25"/><circle cx="131" cy="50" r="3.9" fill="#4f46e5"/><circle cx="144" cy="50" r="3.9" fill="#4f46e5"/><circle cx="157" cy="50" r="4.0" fill="#4f46e5"/><circle cx="170" cy="50" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="50" r="1.3" fill="currentColor" opacity=".25"/><circle cx="222" cy="50" r="4.5" fill="#818cf8"/><circle cx="235" cy="50" r="4.5" fill="#818cf8"/><circle cx="248" cy="50" r="4.6" fill="#818cf8"/><circle cx="261" cy="50" r="4.7" fill="#818cf8"/><circle cx="274" cy="50" r="4.8" fill="#818cf8"/><circle cx="287" cy="50" r="4.9" fill="#818cf8"/><circle cx="300" cy="50" r="5.0" fill="#818cf8"/><circle cx="313" cy="50" r="5.1" fill="#818cf8"/><circle cx="326" cy="50" r="5.1" fill="#818cf8"/><circle cx="352" cy="50" r="1.3" fill="currentColor" opacity=".25"/><circle cx="430" cy="50" r="1.3" fill="currentColor" opacity=".25"/><circle cx="443" cy="50" r="5.9" fill="#67e8f9"/><circle cx="456" cy="50" r="6.0" fill="#67e8f9"/><circle cx="469" cy="50" r="6.1" fill="#67e8f9"/><circle cx="482" cy="50" r="6.2" fill="#67e8f9"/><circle cx="27" cy="63" r="3.2" fill="#4f46e5"/><circle cx="40" cy="63" r="3.3" fill="#4f46e5"/><circle cx="53" cy="63" r="3.3" fill="#4f46e5"/><circle cx="131" cy="63" r="3.9" fill="#4f46e5"/><circle cx="144" cy="63" r="3.9" fill="#4f46e5"/><circle cx="157" cy="63" r="4.0" fill="#4f46e5"/><circle cx="209" cy="63" r="4.4" fill="#818cf8"/><circle cx="222" cy="63" r="4.5" fill="#818cf8"/><circle cx="235" cy="63" r="4.5" fill="#818cf8"/><circle cx="248" cy="63" r="4.6" fill="#818cf8"/><circle cx="261" cy="63" r="4.7" fill="#818cf8"/><circle cx="274" cy="63" r="4.8" fill="#818cf8"/><circle cx="287" cy="63" r="4.9" fill="#818cf8"/><circle cx="300" cy="63" r="5.0" fill="#818cf8"/><circle cx="313" cy="63" r="5.1" fill="#818cf8"/><circle cx="326" cy="63" r="5.1" fill="#818cf8"/><circle cx="339" cy="63" r="5.2" fill="#818cf8"/><circle cx="417" cy="63" r="1.3" fill="currentColor" opacity=".25"/><circle cx="443" cy="63" r="5.9" fill="#67e8f9"/><circle cx="456" cy="63" r="6.0" fill="#67e8f9"/><circle cx="469" cy="63" r="6.1" fill="#67e8f9"/><circle cx="482" cy="63" r="6.2" fill="#67e8f9"/><circle cx="495" cy="63" r="1.3" fill="currentColor" opacity=".25"/><circle cx="14" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="27" cy="76" r="3.2" fill="#4f46e5"/><circle cx="40" cy="76" r="3.3" fill="#4f46e5"/><circle cx="53" cy="76" r="3.3" fill="#4f46e5"/><circle cx="66" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="118" cy="76" r="3.8" fill="#4f46e5"/><circle cx="131" cy="76" r="3.9" fill="#4f46e5"/><circle cx="144" cy="76" r="3.9" fill="#4f46e5"/><circle cx="157" cy="76" r="4.0" fill="#4f46e5"/><circle cx="170" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="76" r="4.3" fill="#818cf8"/><circle cx="209" cy="76" r="4.4" fill="#818cf8"/><circle cx="222" cy="76" r="4.5" fill="#818cf8"/><circle cx="235" cy="76" r="4.5" fill="#818cf8"/><circle cx="248" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="274" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="300" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="313" cy="76" r="5.1" fill="#818cf8"/><circle cx="326" cy="76" r="5.1" fill="#818cf8"/><circle cx="339" cy="76" r="5.2" fill="#818cf8"/><circle cx="352" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="430" cy="76" r="5.8" fill="#67e8f9"/><circle cx="443" cy="76" r="5.9" fill="#67e8f9"/><circle cx="456" cy="76" r="6.0" fill="#67e8f9"/><circle cx="469" cy="76" r="6.1" fill="#67e8f9"/><circle cx="482" cy="76" r="6.2" fill="#67e8f9"/><circle cx="508" cy="76" r="1.3" fill="currentColor" opacity=".25"/><circle cx="27" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="40" cy="89" r="3.3" fill="#4f46e5"/><circle cx="53" cy="89" r="3.3" fill="#4f46e5"/><circle cx="66" cy="89" r="3.4" fill="#4f46e5"/><circle cx="79" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="105" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="118" cy="89" r="3.8" fill="#4f46e5"/><circle cx="131" cy="89" r="3.9" fill="#4f46e5"/><circle cx="144" cy="89" r="3.9" fill="#4f46e5"/><circle cx="157" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="183" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="89" r="4.3" fill="#818cf8"/><circle cx="209" cy="89" r="4.4" fill="#818cf8"/><circle cx="222" cy="89" r="4.5" fill="#818cf8"/><circle cx="235" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="313" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="339" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="417" cy="89" r="1.3" fill="currentColor" opacity=".25"/><circle cx="430" cy="89" r="5.8" fill="#67e8f9"/><circle cx="443" cy="89" r="5.9" fill="#67e8f9"/><circle cx="456" cy="89" r="6.0" fill="#67e8f9"/><circle cx="469" cy="89" r="6.1" fill="#67e8f9"/><circle cx="482" cy="89" r="6.2" fill="#67e8f9"/><circle cx="495" cy="89" r="6.3" fill="#67e8f9"/><circle cx="40" cy="102" r="3.3" fill="#4f46e5"/><circle cx="53" cy="102" r="3.3" fill="#4f46e5"/><circle cx="66" cy="102" r="3.4" fill="#4f46e5"/><circle cx="92" cy="102" r="1.3" fill="currentColor" opacity=".25"/><circle cx="105" cy="102" r="3.7" fill="#4f46e5"/><circle cx="118" cy="102" r="3.8" fill="#4f46e5"/><circle cx="131" cy="102" r="3.9" fill="#4f46e5"/><circle cx="144" cy="102" r="3.9" fill="#4f46e5"/><circle cx="196" cy="102" r="4.3" fill="#818cf8"/><circle cx="209" cy="102" r="4.4" fill="#818cf8"/><circle cx="222" cy="102" r="4.5" fill="#818cf8"/><circle cx="404" cy="102" r="1.3" fill="currentColor" opacity=".25"/><circle cx="417" cy="102" r="5.7" fill="#67e8f9"/><circle cx="430" cy="102" r="5.8" fill="#67e8f9"/><circle cx="443" cy="102" r="5.9" fill="#67e8f9"/><circle cx="456" cy="102" r="6.0" fill="#67e8f9"/><circle cx="469" cy="102" r="6.1" fill="#67e8f9"/><circle cx="482" cy="102" r="6.2" fill="#67e8f9"/><circle cx="495" cy="102" r="6.3" fill="#67e8f9"/><circle cx="508" cy="102" r="1.3" fill="currentColor" opacity=".25"/><circle cx="27" cy="115" r="1.3" fill="currentColor" opacity=".25"/><circle cx="40" cy="115" r="3.3" fill="#4f46e5"/><circle cx="53" cy="115" r="3.3" fill="#4f46e5"/><circle cx="66" cy="115" r="3.4" fill="#4f46e5"/><circle cx="79" cy="115" r="3.5" fill="#4f46e5"/><circle cx="105" cy="115" r="3.7" fill="#4f46e5"/><circle cx="118" cy="115" r="3.8" fill="#4f46e5"/><circle cx="131" cy="115" r="3.9" fill="#4f46e5"/><circle cx="183" cy="115" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="115" r="4.3" fill="#818cf8"/><circle cx="209" cy="115" r="4.4" fill="#818cf8"/><circle cx="222" cy="115" r="4.5" fill="#818cf8"/><circle cx="235" cy="115" r="1.3" fill="currentColor" opacity=".25"/><circle cx="417" cy="115" r="5.7" fill="#67e8f9"/><circle cx="430" cy="115" r="5.8" fill="#67e8f9"/><circle cx="443" cy="115" r="5.9" fill="#67e8f9"/><circle cx="469" cy="115" r="1.3" fill="currentColor" opacity=".25"/><circle cx="482" cy="115" r="6.2" fill="#67e8f9"/><circle cx="495" cy="115" r="6.3" fill="#67e8f9"/><circle cx="508" cy="115" r="6.3" fill="#67e8f9"/><circle cx="521" cy="115" r="1.3" fill="currentColor" opacity=".25"/><circle cx="40" cy="128" r="1.3" fill="currentColor" opacity=".25"/><circle cx="53" cy="128" r="3.3" fill="#4f46e5"/><circle cx="66" cy="128" r="3.4" fill="#4f46e5"/><circle cx="79" cy="128" r="3.5" fill="#4f46e5"/><circle cx="92" cy="128" r="1.3" fill="currentColor" opacity=".25"/><circle cx="105" cy="128" r="3.7" fill="#4f46e5"/><circle cx="118" cy="128" r="3.8" fill="#4f46e5"/><circle cx="131" cy="128" r="3.9" fill="#4f46e5"/><circle cx="144" cy="128" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="128" r="4.3" fill="#818cf8"/><circle cx="209" cy="128" r="4.4" fill="#818cf8"/><circle cx="222" cy="128" r="4.5" fill="#818cf8"/><circle cx="404" cy="128" r="5.7" fill="#67e8f9"/><circle cx="417" cy="128" r="5.7" fill="#67e8f9"/><circle cx="430" cy="128" r="5.8" fill="#67e8f9"/><circle cx="443" cy="128" r="5.9" fill="#67e8f9"/><circle cx="456" cy="128" r="1.3" fill="currentColor" opacity=".25"/><circle cx="482" cy="128" r="6.2" fill="#67e8f9"/><circle cx="495" cy="128" r="6.3" fill="#67e8f9"/><circle cx="508" cy="128" r="6.3" fill="#67e8f9"/><circle cx="53" cy="141" r="3.3" fill="#4f46e5"/><circle cx="66" cy="141" r="3.4" fill="#4f46e5"/><circle cx="79" cy="141" r="3.5" fill="#4f46e5"/><circle cx="92" cy="141" r="3.6" fill="#4f46e5"/><circle cx="105" cy="141" r="3.7" fill="#4f46e5"/><circle cx="118" cy="141" r="3.8" fill="#4f46e5"/><circle cx="131" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="183" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="141" r="4.3" fill="#818cf8"/><circle cx="209" cy="141" r="4.4" fill="#818cf8"/><circle cx="222" cy="141" r="4.5" fill="#818cf8"/><circle cx="235" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="313" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="339" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="391" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="404" cy="141" r="5.7" fill="#67e8f9"/><circle cx="417" cy="141" r="5.7" fill="#67e8f9"/><circle cx="430" cy="141" r="5.8" fill="#67e8f9"/><circle cx="443" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="469" cy="141" r="1.3" fill="currentColor" opacity=".25"/><circle cx="482" cy="141" r="6.2" fill="#67e8f9"/><circle cx="495" cy="141" r="6.3" fill="#67e8f9"/><circle cx="508" cy="141" r="6.3" fill="#67e8f9"/><circle cx="521" cy="141" r="6.4" fill="#67e8f9"/><circle cx="40" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="66" cy="154" r="3.4" fill="#4f46e5"/><circle cx="79" cy="154" r="3.5" fill="#4f46e5"/><circle cx="92" cy="154" r="3.6" fill="#4f46e5"/><circle cx="105" cy="154" r="3.7" fill="#4f46e5"/><circle cx="118" cy="154" r="3.8" fill="#4f46e5"/><circle cx="196" cy="154" r="4.3" fill="#818cf8"/><circle cx="209" cy="154" r="4.4" fill="#818cf8"/><circle cx="222" cy="154" r="4.5" fill="#818cf8"/><circle cx="235" cy="154" r="4.5" fill="#818cf8"/><circle cx="248" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="274" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="300" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="313" cy="154" r="5.1" fill="#818cf8"/><circle cx="326" cy="154" r="5.1" fill="#818cf8"/><circle cx="339" cy="154" r="5.2" fill="#818cf8"/><circle cx="352" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="378" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="404" cy="154" r="5.7" fill="#67e8f9"/><circle cx="417" cy="154" r="5.7" fill="#67e8f9"/><circle cx="430" cy="154" r="5.8" fill="#67e8f9"/><circle cx="482" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="495" cy="154" r="6.3" fill="#67e8f9"/><circle cx="508" cy="154" r="6.3" fill="#67e8f9"/><circle cx="521" cy="154" r="6.4" fill="#67e8f9"/><circle cx="534" cy="154" r="1.3" fill="currentColor" opacity=".25"/><circle cx="53" cy="167" r="1.3" fill="currentColor" opacity=".25"/><circle cx="66" cy="167" r="3.4" fill="#4f46e5"/><circle cx="79" cy="167" r="3.5" fill="#4f46e5"/><circle cx="92" cy="167" r="3.6" fill="#4f46e5"/><circle cx="105" cy="167" r="3.7" fill="#4f46e5"/><circle cx="118" cy="167" r="3.8" fill="#4f46e5"/><circle cx="131" cy="167" r="1.3" fill="currentColor" opacity=".25"/><circle cx="209" cy="167" r="4.4" fill="#818cf8"/><circle cx="222" cy="167" r="4.5" fill="#818cf8"/><circle cx="235" cy="167" r="4.5" fill="#818cf8"/><circle cx="248" cy="167" r="4.6" fill="#818cf8"/><circle cx="261" cy="167" r="4.7" fill="#818cf8"/><circle cx="274" cy="167" r="4.8" fill="#818cf8"/><circle cx="287" cy="167" r="4.9" fill="#818cf8"/><circle cx="300" cy="167" r="5.0" fill="#818cf8"/><circle cx="313" cy="167" r="5.1" fill="#818cf8"/><circle cx="326" cy="167" r="5.1" fill="#818cf8"/><circle cx="339" cy="167" r="5.2" fill="#818cf8"/><circle cx="391" cy="167" r="5.6" fill="#67e8f9"/><circle cx="404" cy="167" r="5.7" fill="#67e8f9"/><circle cx="417" cy="167" r="5.7" fill="#67e8f9"/><circle cx="443" cy="167" r="1.3" fill="currentColor" opacity=".25"/><circle cx="495" cy="167" r="6.3" fill="#67e8f9"/><circle cx="508" cy="167" r="6.3" fill="#67e8f9"/><circle cx="521" cy="167" r="6.4" fill="#67e8f9"/><circle cx="547" cy="167" r="1.3" fill="currentColor" opacity=".25"/><circle cx="66" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="79" cy="180" r="3.5" fill="#4f46e5"/><circle cx="92" cy="180" r="3.6" fill="#4f46e5"/><circle cx="105" cy="180" r="3.7" fill="#4f46e5"/><circle cx="118" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="196" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="222" cy="180" r="4.5" fill="#818cf8"/><circle cx="235" cy="180" r="4.5" fill="#818cf8"/><circle cx="248" cy="180" r="4.6" fill="#818cf8"/><circle cx="261" cy="180" r="4.7" fill="#818cf8"/><circle cx="274" cy="180" r="4.8" fill="#818cf8"/><circle cx="287" cy="180" r="4.9" fill="#818cf8"/><circle cx="300" cy="180" r="5.0" fill="#818cf8"/><circle cx="313" cy="180" r="5.1" fill="#818cf8"/><circle cx="326" cy="180" r="5.1" fill="#818cf8"/><circle cx="352" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="378" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="391" cy="180" r="5.6" fill="#67e8f9"/><circle cx="404" cy="180" r="5.7" fill="#67e8f9"/><circle cx="417" cy="180" r="5.7" fill="#67e8f9"/><circle cx="430" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="482" cy="180" r="1.3" fill="currentColor" opacity=".25"/><circle cx="508" cy="180" r="6.3" fill="#67e8f9"/><circle cx="521" cy="180" r="6.4" fill="#67e8f9"/><circle cx="534" cy="180" r="6.5" fill="#67e8f9"/><circle cx="79" cy="193" r="3.5" fill="#4f46e5"/><circle cx="92" cy="193" r="3.6" fill="#4f46e5"/><circle cx="105" cy="193" r="3.7" fill="#4f46e5"/><circle cx="209" cy="193" r="1.3" fill="currentColor" opacity=".25"/><circle cx="235" cy="193" r="4.5" fill="#818cf8"/><circle cx="248" cy="193" r="4.6" fill="#818cf8"/><circle cx="261" cy="193" r="4.7" fill="#818cf8"/><circle cx="274" cy="193" r="4.8" fill="#818cf8"/><circle cx="287" cy="193" r="4.9" fill="#818cf8"/><circle cx="300" cy="193" r="5.0" fill="#818cf8"/><circle cx="313" cy="193" r="5.1" fill="#818cf8"/><circle cx="339" cy="193" r="1.3" fill="currentColor" opacity=".25"/><circle cx="391" cy="193" r="5.6" fill="#67e8f9"/><circle cx="404" cy="193" r="5.7" fill="#67e8f9"/><circle cx="417" cy="193" r="5.7" fill="#67e8f9"/><circle cx="495" cy="193" r="1.3" fill="currentColor" opacity=".25"/><circle cx="508" cy="193" r="6.3" fill="#67e8f9"/><circle cx="521" cy="193" r="6.4" fill="#67e8f9"/><circle cx="534" cy="193" r="6.5" fill="#67e8f9"/><circle cx="547" cy="193" r="1.3" fill="currentColor" opacity=".25"/><circle cx="66" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="92" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="248" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="274" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="300" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="378" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="404" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="508" cy="206" r="1.3" fill="currentColor" opacity=".25"/><circle cx="534" cy="206" r="1.3" fill="currentColor" opacity=".25"/></svg></div>
-    </div>
-    <div class="slides" aria-label="What VCA reads and tracks">
-      <div class="lane"><div class="track"><span class="set"><span class="agent"><i style="background:var(--claude)">C</i>Claude Code</span><span class="agent"><i style="background:var(--codex)">X</i>Codex</span><span class="agent"><i style="background:var(--cursor)">Cu</i>Cursor</span><span class="agent"><i style="background:var(--opencode)">O</i>OpenCode</span><span class="agent"><i style="background:var(--copilot)">G</i>GitHub Copilot · soon</span></span><span class="set" aria-hidden="true"><span class="agent"><i style="background:var(--claude)">C</i>Claude Code</span><span class="agent"><i style="background:var(--codex)">X</i>Codex</span><span class="agent"><i style="background:var(--cursor)">Cu</i>Cursor</span><span class="agent"><i style="background:var(--opencode)">O</i>OpenCode</span><span class="agent"><i style="background:var(--copilot)">G</i>GitHub Copilot · soon</span></span><span class="set" aria-hidden="true"><span class="agent"><i style="background:var(--claude)">C</i>Claude Code</span><span class="agent"><i style="background:var(--codex)">X</i>Codex</span><span class="agent"><i style="background:var(--cursor)">Cu</i>Cursor</span><span class="agent"><i style="background:var(--opencode)">O</i>OpenCode</span><span class="agent"><i style="background:var(--copilot)">G</i>GitHub Copilot · soon</span></span></div></div>
-      <div class="lane rev"><div class="track"><span class="set"><span class="tok">AGENTS.md</span><span class="tok">CLAUDE.md</span><span class="tok">Skills</span><span class="tok">.cursor/rules</span><span class="tok">Agent settings</span><span class="tok">MCP config</span><span class="tok">Prompts per day</span><span class="tok">Commits landed</span><span class="tok">Tasks finished</span><span class="tok">AI cost</span></span><span class="set" aria-hidden="true"><span class="tok">AGENTS.md</span><span class="tok">CLAUDE.md</span><span class="tok">Skills</span><span class="tok">.cursor/rules</span><span class="tok">Agent settings</span><span class="tok">MCP config</span><span class="tok">Prompts per day</span><span class="tok">Commits landed</span><span class="tok">Tasks finished</span><span class="tok">AI cost</span></span></div></div>
-    </div>
+<main class="in">
+  <section id="how">
+    <h2>How it works</h2>
+    <ol class="three">
+      <li><h3>Pick your AI tools</h3><p>Claude Code, Codex, Cursor or OpenCode.</p></li>
+      <li><h3>Choose a project</h3><p>VCA finds the ones you used AI in.</p></li>
+      <li><h3>See what changed</h3><p>Finished tasks, time, cost, and what to do next.</p></li>
+    </ol>
   </section>
 
-  <section id="see" aria-labelledby="see-title">
-    <div class="wrap see">
-      <div data-reveal>
-        <span class="eyebrow">What you’ll see</span>
-        <h2 id="see-title">Every change to your AI setup, with what followed it</h2>
-        <p class="sub">Each edit to AGENTS.md, CLAUDE.md, a skill or a rule becomes a numbered flag. Click it to compare the six weeks before and after, with a plain verdict only when there’s enough to go on.</p>
-      </div>
-      <figure class="preview" data-reveal style="margin:0;--d:.12s" aria-label="Example of the VCA dashboard">
-      <span class="t">Example · your-project</span>
-      <h3>Change #3: added a review skill</h3>
-      <p>Six weeks before and after, from your git history.</p>
-      <div class="mchart">
-      <svg class="curve" viewBox="0 0 400 170" aria-hidden="true" preserveAspectRatio="none">
-        <defs>
-          <linearGradient id="cv-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--brand)" stop-opacity=".38"/><stop offset="1" stop-color="var(--brand)" stop-opacity="0"/></linearGradient>
-          <linearGradient id="cv-fill-b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--muted)" stop-opacity=".22"/><stop offset="1" stop-color="var(--muted)" stop-opacity="0"/></linearGradient>
-          <clipPath id="cv-before"><rect x="0" y="0" width="233.8" height="170"/></clipPath>
-          <clipPath id="cv-after"><rect x="233.8" y="0" width="400" height="170"/></clipPath>
-        </defs>
-        <path d="M14.0,103.5 C19.6,100.0 36.5,81.3 47.8,82.5 C59.1,83.7 70.4,109.3 81.6,110.5 C92.9,111.7 104.2,91.5 115.5,89.5 C126.7,87.5 138.0,100.3 149.3,98.2 C160.5,96.2 171.8,78.1 183.1,77.2 C194.4,76.4 205.6,96.8 216.9,93.0 C228.2,89.2 239.5,63.2 250.7,54.5 C262.0,45.8 273.3,41.4 284.5,40.5 C295.8,39.6 307.1,51.6 318.4,49.2 C329.6,46.9 340.9,29.1 352.2,26.5 C363.5,23.9 380.4,32.3 386.0,33.5 L386,156 L14,156 Z" fill="url(#cv-fill-b)" clip-path="url(#cv-before)"/>
-        <path d="M14.0,103.5 C19.6,100.0 36.5,81.3 47.8,82.5 C59.1,83.7 70.4,109.3 81.6,110.5 C92.9,111.7 104.2,91.5 115.5,89.5 C126.7,87.5 138.0,100.3 149.3,98.2 C160.5,96.2 171.8,78.1 183.1,77.2 C194.4,76.4 205.6,96.8 216.9,93.0 C228.2,89.2 239.5,63.2 250.7,54.5 C262.0,45.8 273.3,41.4 284.5,40.5 C295.8,39.6 307.1,51.6 318.4,49.2 C329.6,46.9 340.9,29.1 352.2,26.5 C363.5,23.9 380.4,32.3 386.0,33.5 L386,156 L14,156 Z" fill="url(#cv-fill)" clip-path="url(#cv-after)"/>
-        <path d="M14.0,103.5 C19.6,100.0 36.5,81.3 47.8,82.5 C59.1,83.7 70.4,109.3 81.6,110.5 C92.9,111.7 104.2,91.5 115.5,89.5 C126.7,87.5 138.0,100.3 149.3,98.2 C160.5,96.2 171.8,78.1 183.1,77.2 C194.4,76.4 205.6,96.8 216.9,93.0 C228.2,89.2 239.5,63.2 250.7,54.5 C262.0,45.8 273.3,41.4 284.5,40.5 C295.8,39.6 307.1,51.6 318.4,49.2 C329.6,46.9 340.9,29.1 352.2,26.5 C363.5,23.9 380.4,32.3 386.0,33.5" fill="none" stroke="var(--muted)" stroke-width="2.5" stroke-linecap="round" clip-path="url(#cv-before)" opacity=".7"/>
-        <path d="M14.0,103.5 C19.6,100.0 36.5,81.3 47.8,82.5 C59.1,83.7 70.4,109.3 81.6,110.5 C92.9,111.7 104.2,91.5 115.5,89.5 C126.7,87.5 138.0,100.3 149.3,98.2 C160.5,96.2 171.8,78.1 183.1,77.2 C194.4,76.4 205.6,96.8 216.9,93.0 C228.2,89.2 239.5,63.2 250.7,54.5 C262.0,45.8 273.3,41.4 284.5,40.5 C295.8,39.6 307.1,51.6 318.4,49.2 C329.6,46.9 340.9,29.1 352.2,26.5 C363.5,23.9 380.4,32.3 386.0,33.5" fill="none" stroke="var(--brand-line)" stroke-width="3.5" stroke-linecap="round" clip-path="url(#cv-after)"/>
-        <line x1="233.8" y1="30" x2="233.8" y2="156" stroke="var(--brand)" stroke-width="1.5" stroke-dasharray="3 5" stroke-linecap="round"/>
-        <circle cx="14.0" cy="103.5" r="3.2" class="pt-b"/><circle cx="47.8" cy="82.5" r="3.2" class="pt-b"/><circle cx="81.6" cy="110.5" r="3.2" class="pt-b"/><circle cx="115.5" cy="89.5" r="3.2" class="pt-b"/><circle cx="149.3" cy="98.2" r="3.2" class="pt-b"/><circle cx="183.1" cy="77.2" r="3.2" class="pt-b"/><circle cx="216.9" cy="93.0" r="3.2" class="pt-b"/><circle cx="250.7" cy="54.5" r="4.5" class="pt-a"/><circle cx="284.5" cy="40.5" r="4.5" class="pt-a"/><circle cx="318.4" cy="49.2" r="4.5" class="pt-a"/><circle cx="352.2" cy="26.5" r="4.5" class="pt-a"/><circle cx="386.0" cy="33.5" r="4.5" class="pt-a"/>
-      </svg>
-        <span class="flag" style="left:58.5%">3</span>
-        <span class="ph ph-b">6 weeks before</span><span class="ph ph-a">6 weeks after</span>
-      </div>
-      <div class="verdict"><span class="chip">More work landed</span>Tasks finished per week rose from 2.1 to 3.4, beyond normal ups and downs.</div>
-      <figcaption class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Illustration with example numbers, not real data.</figcaption>
-    </figure>
-    </div>
+  <section>
+    <h2>It stays on your computer</h2>
+    <p class="muted">VCA only reads your AI history and Git history. It never changes them, and never uploads them.</p>
   </section>
 
-  <section aria-labelledby="why-title">
-    <div class="wrap">
-      <span class="eyebrow">Why you install it</span>
-      <h2 data-reveal id="why-title">Your AI history lives on your computer. So does VCA.</h2>
-      <p class="sub">Your agents keep their history in folders on your machine. A website can’t look inside them, and you shouldn’t have to upload them. So VCA is a small program you run yourself. It opens in your browser, but nothing leaves your computer.</p>
-      <div class="why" data-reveal>
-        <div class="card"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span><h3>Private by design</h3><p>VCA only listens on 127.0.0.1, so no other computer can reach it. Prompts, replies and code never reach the page.</p></div>
-        <div class="card"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg></span><h3>Read-only</h3><p>It reads agent history and git logs. It never writes to them, changes your repo or installs anything into your editor.</p></div>
-        <div class="card"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2.5 5 13.5h6l-1 8 8-11h-6l1-8Z"/></svg></span><h3>Nothing to set up</h3><p>One download, no account, no API keys. Close its window and it’s gone.</p></div>
+  <section id="install">
+    <h2>Download</h2>
+    <div class="box dl">
+      <div class="box-top">
+        <div><h3>VCA for Windows</h3><p class="muted">Windows 10 and 11, about 10 MB</p></div>
+        <a class="btn" href="https://github.com/PaceFlow/ai-engineering-analytics/releases/download/vca-preview/VCA.exe">Download VCA.exe</a>
       </div>
-    </div>
-  </section>
-
-  <section id="install" aria-labelledby="install-title">
-    <div class="wrap">
-      <span class="eyebrow">Install</span>
-      <h2 data-reveal id="install-title">Download, double-click, done</h2>
-      <p class="sub">One file. No Python, no terminal, no account. VCA opens in your browser by itself.</p>
-      <div class="dl" data-reveal>
-        <div class="dl-main">
-          <span class="dl-mark" aria-hidden="true"></span>
-          <div>
-            <h3>VCA for Windows</h3>
-            <p>VCA.exe · about 10 MB · Windows 10 and 11</p>
-          </div>
-          <a class="btn primary big" id="dl-btn" href="https://github.com/PaceFlow/ai-engineering-analytics/releases/download/vca-preview/VCA.exe">Download VCA.exe</a>
-        </div>
-        <ol class="dl-steps">
-          <li><b>Open VCA.exe</b> from your Downloads folder.</li>
-          <li><b>If Windows says “Windows protected your PC”,</b> click <b>More info</b>, then <b>Run anyway</b>. VCA is new, so Windows doesn’t know it yet. It only reads files on your computer and never uploads anything.</li>
-          <li><b>VCA opens in your browser.</b> A small window stays open behind it. Close that window when you’re done to stop VCA.</li>
-        </ol>
-        <p class="dl-foot">You also need <b>git</b>, which most developers already have; VCA tells you if it’s missing. VCA offers to add itself to your Start menu and desktop, so next time you open it from there. Already open? <a href="http://127.0.0.1:8787" target="_blank" rel="noopener">Go to VCA →</a></p>
-        <p class="dl-other" hidden><b>A ready-made download for macOS and Linux is coming.</b> For now, install with three commands below. It takes about two minutes.</p>
-      </div>
-      <details class="alt" id="cmd-install">
-        <summary>Or install with commands (needs Python and git)</summary>
-      <div class="install">
-        <div>
-          <h3 style="font-size:18px;margin-bottom:12px">You’ll need</h3>
-          <ul class="need">
-            <li><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4"/></svg></span><span><b>Python 3.10 or newer</b><small>Check with <code class="pycheck">python --version</code>. It should print a version, like Python 3.12.4. Get it at <a href="https://www.python.org/downloads/" target="_blank" rel="noopener">python.org</a>.</small><small class="pyhelp"></small></span></li>
-            <li><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6.5" cy="5.5" r="2"/><circle cx="6.5" cy="18.5" r="2"/><circle cx="17.5" cy="8.5" r="2"/><path d="M6.5 7.5v9M17.5 10.5c0 4-5 4-9.5 6"/></svg></span><span><b>git</b><small>Check with <code>git --version</code>. Get it at <a href="https://git-scm.com/downloads" target="_blank" rel="noopener">git-scm.com</a>.</small></span></li>
-            <li><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg></span><span><b>At least one coding agent you’ve used</b><small>Claude Code, Codex, Cursor or OpenCode, on this same computer.</small></span></li>
-          </ul>
-        </div>
-        <div>
-          <div class="term">
-            <div class="tabs" role="tablist" aria-label="Your operating system">
-              <button role="tab" type="button" id="tab-win" aria-controls="os-steps" aria-selected="true" data-os="win">Windows</button>
-              <button role="tab" type="button" id="tab-mac" aria-controls="os-steps" aria-selected="false" data-os="mac">macOS</button>
-              <button role="tab" type="button" id="tab-linux" aria-controls="os-steps" aria-selected="false" data-os="linux">Linux</button>
-            </div>
-            <ol class="steps" id="os-steps" role="tabpanel" aria-labelledby="tab-win">
-              <li><span class="lbl">Download VCA</span>
-                <div class="cmd"><code>git clone --branch feat/vca-vision-demo https://github.com/PaceFlow/ai-engineering-analytics.git</code><button class="copy" type="button">Copy</button></div></li>
-              <li><span class="lbl">Go into the folder</span>
-                <div class="cmd"><code>cd ai-engineering-analytics</code><button class="copy" type="button">Copy</button></div></li>
-              <li><span class="lbl">Start VCA</span>
-                <div class="cmd"><code data-run>python vision-demo\app\server.py</code><button class="copy" type="button">Copy</button></div></li>
-            </ol>
-            <p class="after"><b>Your browser opens VCA at 127.0.0.1:8787.</b> Keep the terminal open while you use it; press Ctrl+C to stop. Next time, open a terminal and run steps 2 and 3.</p>
-          </div>
-          <div class="open">Already started it? <a class="btn ghost" href="http://127.0.0.1:8787" target="_blank" rel="noopener">Open VCA →</a><span>Works only while VCA is running.</span></div>
-          <div class="help" id="help">
-            <h3>If something goes wrong</h3>
-            <dl>
-              <dt>“Python was not found” or “command not found: python”</dt>
-              <dd>Python isn’t installed yet. Install it (see “You’ll need”), open a <b>new</b> terminal, then run steps 2 and 3 again.</dd>
-              <dt>The browser says “This site can’t be reached”</dt>
-              <dd>VCA isn’t running. Look at the terminal: it should say “VCA is running at http://127.0.0.1:8787”. If it shows an error instead, fix that first. Keep that terminal open while you use VCA.</dd>
-              <dt>“Port 8787 is used by another program”</dt>
-              <dd>Add <code>--port 8788</code> to the end of step 3, then open 127.0.0.1:8788.</dd>
-              <dt>“git is not recognized” or “command not found: git”</dt>
-              <dd>Install git from <a href="https://git-scm.com/downloads" target="_blank" rel="noopener">git-scm.com</a>, open a new terminal, and start again from step 1.</dd>
-              <dt>“destination path ‘ai-engineering-analytics’ already exists”</dt>
-              <dd>You downloaded it before. Go to step 2, run <code>git pull</code> to get the latest version, then step 3.</dd>
-            </dl>
-          </div>
-        </div>
-      </div>
-      </details>
-    </div>
-  </section>
-
-  <section aria-labelledby="agents-title">
-    <div class="wrap">
-      <span class="eyebrow">Works with</span>
-      <h2 data-reveal id="agents-title">The agents you already use</h2>
-      <p class="sub">VCA finds each agent’s history by itself and ticks the ones it finds. You choose which to read.</p>
-      <div class="agents" data-reveal>
-        <span class="agent"><i style="background:var(--claude)">C</i>Claude Code</span>
-        <span class="agent"><i style="background:var(--codex)">X</i>Codex</span>
-        <span class="agent"><i style="background:var(--cursor)">Cu</i>Cursor</span>
-        <span class="agent"><i style="background:var(--opencode)">O</i>OpenCode</span>
-        <span class="agent"><i style="background:var(--copilot)">G</i>GitHub Copilot <small>coming soon</small></span>
-      </div>
-      <p style="margin:16px 0 0;font-size:15px">Using something else? <a href="https://github.com/PaceFlow/ai-engineering-analytics/issues/new?title=Support%20an%20agent%20in%20VCA" target="_blank" rel="noopener">Request an agent</a>.</p>
-    </div>
-  </section>
-
-  <section id="how" aria-labelledby="how-title">
-    <div class="wrap">
-      <span class="eyebrow">How it works</span>
-      <h2 data-reveal id="how-title">From install to answer in four steps</h2>
-      <ol class="flow" data-reveal>
-        <li><h3>Pick your agents</h3><p>VCA ticks the ones whose history it finds on this computer.</p></li>
-        <li><h3>Find projects</h3><p>It lists every folder your agents worked in, grouped by git repository.</p></li>
-        <li><h3>Choose a project</h3><p>Any repo with git history. Not listed? Add its folder.</p></li>
-        <li><h3>Explore</h3><p>Start with what needs you, then the last 7, 14, 28 or 90 days day by day. Each change to your AI setup is a numbered flag; click one to compare six weeks before and after. Save it all as a PDF.</p></li>
+      <ol>
+        <li>Open VCA.exe.</li>
+        <li>If Windows shows a warning, click <b>More info</b>, then <b>Run anyway</b>. <a href="#why-warning">Why?</a></li>
+        <li>VCA opens in your browser. Close its small window to stop it.</li>
       </ol>
+      <p class="muted win">You also need <a href="https://git-scm.com/downloads" target="_blank" rel="noopener">Git</a>. Already running VCA? <a href="http://127.0.0.1:8787" target="_blank" rel="noopener">Open it</a></p>
+      <p class="other" hidden>The download for macOS and Linux is coming. For now, use the commands below.</p>
     </div>
+
+    <details id="cmd-install">
+      <summary>Install with commands</summary>
+      <p>You need <a href="https://www.python.org/downloads/" target="_blank" rel="noopener">Python 3.10 or newer</a> and <a href="https://git-scm.com/downloads" target="_blank" rel="noopener">Git</a>. Check Python with <code class="pycheck">python --version</code>. <span class="pyhelp"></span></p>
+      <div class="tabs" role="tablist" aria-label="Your computer">
+        <button role="tab" type="button" id="tab-win" aria-controls="os-steps" aria-selected="true" data-os="win">Windows</button>
+        <button role="tab" type="button" id="tab-mac" aria-controls="os-steps" aria-selected="false" data-os="mac">macOS</button>
+        <button role="tab" type="button" id="tab-linux" aria-controls="os-steps" aria-selected="false" data-os="linux">Linux</button>
+      </div>
+      <div id="os-steps" role="tabpanel" aria-labelledby="tab-win">
+        <ol class="steps">
+          <li>Download VCA<div class="cmd"><code>git clone --branch feat/vca-vision-demo https://github.com/PaceFlow/ai-engineering-analytics.git</code><button class="copy" type="button">Copy</button></div></li>
+          <li>Go to the folder<div class="cmd"><code>cd ai-engineering-analytics</code><button class="copy" type="button">Copy</button></div></li>
+          <li>Start VCA<div class="cmd"><code data-run>python vision-demo\app\server.py</code><button class="copy" type="button">Copy</button></div></li>
+        </ol>
+      </div>
+      <p>Your browser opens VCA. Keep the terminal open while you use it. Next time, only do steps 2 and 3.</p>
+      <details class="help">
+        <summary>Something went wrong?</summary>
+        <dl>
+          <dt>Python was not found</dt><dd>Install Python, open a new terminal, then do steps 2 and 3 again.</dd>
+          <dt>Git was not found</dt><dd>Install Git, open a new terminal, then start from step 1.</dd>
+          <dt>This site can’t be reached</dt><dd>VCA is not running. Do step 3 again and keep the terminal open.</dd>
+          <dt>Port 8787 is used by another program</dt><dd>Add <code>--port 8788</code> to the end of step 3.</dd>
+          <dt>The folder already exists</dt><dd>You have VCA already. Do step 2, run <code>git pull</code>, then do step 3.</dd>
+        </dl>
+      </details>
+    </details>
   </section>
 
-  <section id="faq" aria-labelledby="faq-title">
-    <div class="wrap">
-      <span class="eyebrow">Questions</span>
-      <h2 data-reveal id="faq-title">Good to know</h2>
-      <div class="faq" data-reveal>
-        <details><summary>Why isn’t this just a website?</summary><p>Browsers don’t let websites read files on your computer, and that’s where your agents keep their history. Running VCA yourself means it can read that history without you uploading anything.</p></details>
-        <details><summary>What does VCA actually read?</summary><p>Session dates, token counts and how many prompts you sent each day from your agents’ history, and commit and branch history from git. The page only ever receives numbers: dates, counts and tokens. Prompts, replies and code are never shown or sent anywhere.</p></details>
-        <details><summary>How is the AI cost worked out?</summary><p>From the token counts your agents record, at each model’s list price. It’s an estimate: a subscription or plan may bill you differently. Cursor doesn’t record tokens, so it has no cost in VCA.</p></details>
-        <details><summary>How does it decide whether a change helped?</summary><p>It compares the six weeks before and after each change: tasks finished, time per task, share of fixes and commits landed. It only gives a verdict with at least five finished tasks on each side and no other change within 14 days. Otherwise it tells you it’s too early.</p></details>
-        <details><summary>Does it work for my whole team?</summary><p>VCA sees one computer: your sessions and your git history. Commits from teammates count, but their AI sessions don’t, because those are on their computers.</p></details>
-        <details><summary>Why does Windows warn me about VCA.exe?</summary><p>Windows warns about any new program it hasn’t seen many people run, unless the maker has paid for a signing certificate. VCA doesn’t have one yet. Click More info, then Run anyway. VCA only reads files on your computer and serves the page to your own browser; nothing is uploaded.</p></details>
-        <details><summary>How do I remove it?</summary><p>Close the VCA window and delete VCA.exe. If you installed with commands, press Ctrl+C and delete the folder you cloned. VCA keeps nothing else on your computer, except your choices saved in the browser.</p></details>
-      </div>
-    </div>
-  </section>
-
-  <section aria-label="For teams">
-    <div class="wrap">
-      <div class="team" data-reveal>
-        <span class="team-orb" aria-hidden="true"></span>
-        <div><h2>Working in a team?</h2><p>Paceflow brings every teammate’s AI sessions together and links each one to the commits it produced, so team-wide changes are measured on team-wide work.</p></div>
-        <a class="btn" href="https://www.paceflow.io/" target="_blank" rel="noopener">Learn about Paceflow ↗</a>
-      </div>
-    </div>
+  <section id="faq">
+    <h2>Questions</h2>
+    <details><summary>Why is this not a website?</summary><p>Your AI history is on your computer, and websites can’t read it. VCA can, without uploading anything.</p></details>
+    <details><summary>What does VCA read?</summary><p>Dates and counts from your AI history, and commits and branches from Git. Your prompts and code are never shown or sent anywhere.</p></details>
+    <details><summary>How does it know if a change helped?</summary><p>It compares the 6 weeks before and after. It needs 5 finished tasks on each side, and no other change within 14 days. If not, it says “We can’t tell yet”.</p></details>
+    <details><summary>Is the AI cost exact?</summary><p>No, it is an estimate from list prices. Your plan may cost less. Cursor is not included.</p></details>
+    <details id="why-warning"><summary>Why does Windows show a warning?</summary><p>VCA is new and does not have a signing certificate yet. Windows warns about every program like that.</p></details>
+    <details><summary>How do I remove it?</summary><p>Close VCA and delete VCA.exe, plus its Start menu and desktop shortcuts if you added them.</p></details>
+    <details><summary>Can my team use it?</summary><p>VCA only sees the AI history on one computer. For a whole team, see <a href="https://www.paceflow.io/" target="_blank" rel="noopener">Paceflow</a>.</p></details>
   </section>
 </main>
 
-<footer>
-  <div class="wrap"><span>VCA · free and open source</span><span><a href="https://github.com/PaceFlow/ai-engineering-analytics" target="_blank" rel="noopener">Source on GitHub</a></span></div>
-</footer>
+<footer><div class="in"><span>VCA is free and open source.</span><a href="https://github.com/PaceFlow/ai-engineering-analytics" target="_blank" rel="noopener">See the code on GitHub</a></div></footer>
 
 <script>
 (() => {
-  const RUN = {win: 'python vision-demo\\app\\server.py', mac: 'python3 vision-demo/app/server.py', linux: 'python3 vision-demo/app/server.py'};
-  const PY = {win: 'python --version', mac: 'python3 --version', linux: 'python3 --version'};
-  const PYHELP = {
-    win: ['Installing it on Windows? On the installer’s first screen, tick ', 'Add python.exe to PATH', ', then open a new terminal. “Python was not found” means it isn’t installed yet.'],
-    mac: ['On macOS you can also run ', 'brew install python', ' if you use Homebrew.'],
-    linux: ['Most Linux systems have it. If not, on Ubuntu or Debian run ', 'sudo apt install python3', '.'],
+  const $ = s => document.querySelector(s);
+  // ---- theme
+  const root = document.documentElement, btn = $('#theme-btn');
+  const label = () => { btn.textContent = root.dataset.theme === 'dark' ? 'Light mode' : 'Dark mode'; };
+  btn.addEventListener('click', () => {
+    root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem('vca-site-theme', root.dataset.theme); } catch (e) { /* private mode */ }
+    label();
+  });
+  label();
+
+  // ---- commands for each system
+  const OS = {
+    win: ['python --version', 'python vision-demo\\app\\server.py', 'When you install Python, tick “Add python.exe to PATH”.'],
+    mac: ['python3 --version', 'python3 vision-demo/app/server.py', ''],
+    linux: ['python3 --version', 'python3 vision-demo/app/server.py', ''],
   };
   const tabs = [...document.querySelectorAll('[role=tab]')];
-  const panel = document.getElementById('os-steps');
   function pick(os, focus) {
-    tabs.forEach(t => { const on = t.dataset.os === os; t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1; if (on && focus) t.focus(); if (on) panel.setAttribute('aria-labelledby', t.id); });
-    document.querySelector('[data-run]').textContent = RUN[os];
-    document.querySelector('.pycheck').textContent = PY[os];
-    const [a, b, c] = PYHELP[os], help = document.querySelector('.pyhelp');
-    const strong = document.createElement(os === 'win' ? 'strong' : 'code'); strong.textContent = b;
-    help.replaceChildren(a, strong, c);
+    tabs.forEach(t => {
+      const on = t.dataset.os === os;
+      t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1;
+      if (on) { $('#os-steps').setAttribute('aria-labelledby', t.id); if (focus) t.focus(); }
+    });
+    [$('.pycheck').textContent, $('[data-run]').textContent, $('.pyhelp').textContent] = OS[os];
   }
   tabs.forEach((t, i) => {
     t.addEventListener('click', () => pick(t.dataset.os));
@@ -617,256 +242,19 @@ header.scrolled{background:var(--topbar);backdrop-filter:saturate(1.5) blur(14px
     });
   });
   const p = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '').toLowerCase();
-  const os = p.includes('mac') ? 'mac' : p.includes('linux') && !/android/.test(navigator.userAgent.toLowerCase()) ? 'linux' : 'win';
+  const os = p.includes('mac') ? 'mac' : p.includes('linux') && !/android/i.test(navigator.userAgent) ? 'linux' : 'win';
   pick(os);
   // The ready-made program is Windows-only for now: elsewhere, lead with the commands.
-  if (os !== 'win') {
-    document.querySelector('.dl').classList.add('off');
-    document.querySelector('.dl-other').hidden = false;
-    document.getElementById('cmd-install').open = true;
-  }
+  if (os !== 'win') { $('.dl').classList.add('off'); $('.other').hidden = false; $('#cmd-install').open = true; }
 
   document.querySelectorAll('.copy').forEach(b => b.addEventListener('click', async () => {
-    const text = b.previousElementSibling.textContent;
-    try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; }
-    catch (e) { const r = document.createRange(); r.selectNodeContents(b.previousElementSibling); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.textContent = 'Press Ctrl+C'; }
+    const code = b.previousElementSibling;
+    try { await navigator.clipboard.writeText(code.textContent); b.textContent = 'Copied'; }
+    catch (e) { getSelection().selectAllChildren(code); b.textContent = 'Press Ctrl+C'; }
     setTimeout(() => { b.textContent = 'Copy'; }, 1600);
   }));
-})();
-
-// The hero's 3D network: one glowing hub per coding agent, dots for prompts around it (example, not real data).
-// It turns slowly, links light up near the pointer, it rests when scrolled away and stands still for reduced motion.
-(() => {
-  const cv = document.querySelector('.hero-net'); if (!cv || !cv.getContext) return;
-  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-  const AG = [['claude', 'Claude Code', 46], ['codex', 'Codex', 18], ['cursor', 'Cursor', 14], ['opencode', 'OpenCode', 10]];
-  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
-  const nodes = AG.map(([id, name], k) => { const a = k / AG.length * Math.PI * 2 + 0.5; return {x: Math.cos(a) * 0.5, y: (rnd() - 0.5) * 0.4, z: Math.sin(a) * 0.5, hub: id, name}; });
-  AG.forEach(([, , m], k) => { const c = nodes[k]; for (let i = 0; i < m; i++) { const u = rnd() * 2 - 1, th = rnd() * 6.283, r = 0.16 + Math.pow(rnd(), 0.7) * 0.36, q = Math.sqrt(1 - u * u);
-    nodes.push({x: c.x + q * Math.cos(th) * r, y: c.y + u * r * 0.8, z: c.z + q * Math.sin(th) * r, of: k, ph: rnd() * 6.3}); } });
-  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let px = -1e4, py = -1e4, tx = 0, ty = 0, mx = 0, my = 0, col = null, onScreen = true, resting = false;
-  const t0 = performance.now();
-  window.vcaNetTheme = () => { col = null; if (resting) { resting = false; requestAnimationFrame(frame); } };
-  addEventListener('pointermove', e => { const r = cv.getBoundingClientRect(); px = e.clientX - r.left; py = e.clientY - r.top;
-    const inside = px > 0 && py > 0 && px < r.width && py < r.height; tx = inside ? px / r.width - 0.5 : 0; ty = inside ? py / r.height - 0.5 : 0; if (!inside) px = py = -1e4; }, {passive: true});
-  new IntersectionObserver(es => { onScreen = es[es.length - 1].isIntersecting; if (onScreen && resting) { resting = false; requestAnimationFrame(frame); } }).observe(cv);
-  function frame(now) {
-    if (!onScreen) { resting = true; return; }
-    if (!col) col = {node: css('--net-node'), link: css('--net-link'), hot: css('--net-hot'), label: css('--net-label'), ag: Object.fromEntries(AG.map(([id]) => [id, css('--' + id)]))};
-    const w = cv.clientWidth, h = cv.clientHeight, dpr = devicePixelRatio || 1;
-    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
-    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
-    mx += (tx - mx) * 0.06; my += (ty - my) * 0.06;
-    const t = still ? 0 : (now - t0) / 1000, ry = t * 0.12 + mx * 1.6, rx = 0.3 + my * 0.8;
-    const R = Math.min(w * 0.42, h * 0.9) * 0.9, ox = w * 0.5, oy = h * 0.5, cy = Math.cos(ry), sy = Math.sin(ry), cx = Math.cos(rx), sx = Math.sin(rx);
-    const P = nodes.map((n, i) => { const b = n.ph != null ? Math.sin(t * 0.8 + n.ph) * 0.015 : 0;
-      const x = n.x * cy - n.z * sy, z1 = n.x * sy + n.z * cy, y = (n.y + b) * cx - z1 * sx, z = (n.y + b) * sx + z1 * cx, s = 2.6 / (2.6 + z);
-      return {x: ox + x * R * s, y: oy + y * R * s, s, z, n, i}; });
-    const lim = 34 + R * 0.12, hr = Math.min(70, R * 0.35), hot = new Set();
-    if (px > -1e3) P.map(p => [(p.x - px) ** 2 + (p.y - py) ** 2, p.i]).filter(([d]) => d < hr * hr).sort((a, b) => a[0] - b[0]).slice(0, 10).forEach(([, i]) => hot.add(i));
-    for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) { const a = P[i], b = P[j], d = Math.hypot(a.x - b.x, a.y - b.y);
-      const tie = (a.n.hub && b.n.of === i) || (b.n.hub && a.n.of === j);
-      if (d < lim || (tie && d < lim * 2.4)) { const lit = hot.has(i) && hot.has(j);
-        g.globalAlpha = lit ? Math.max(0.5, 1 - d / (lim * 2.4)) : (tie ? 0.5 : 1 - d / lim); g.strokeStyle = lit ? col.hot : col.link; g.lineWidth = lit ? 1.6 : 1;
-        g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); } }
-    g.globalAlpha = 1;
-    P.slice().sort((a, b) => b.z - a.z).forEach(p => {
-      if (p.n.hub) { const c = col.ag[p.n.hub], r = 7 * p.s; g.shadowColor = c; g.shadowBlur = 20; g.fillStyle = c; g.beginPath(); g.arc(p.x, p.y, r, 0, 6.3); g.fill(); g.shadowBlur = 0;
-      }
-      else { const lit = hot.has(p.i); g.fillStyle = lit ? col.hot : col.node; g.globalAlpha = lit ? 1 : Math.min(1, 0.45 + 0.55 * (p.s - 0.7) / 0.6);
-        g.beginPath(); g.arc(p.x, p.y, (lit ? 3.4 : 2.2) * p.s, 0, 6.3); g.fill(); g.globalAlpha = 1; } });
-    // Names last, nearest first; a name that would sit on top of another one waits until they drift apart.
-    g.font = '600 12px Inter, "Segoe UI", sans-serif'; g.textAlign = 'center'; g.fillStyle = col.label; const placed = [];
-    P.filter(p => p.n.hub).sort((a, b) => a.z - b.z).forEach(p => { const x = p.x, y = p.y - 7 * p.s - 8, hw = g.measureText(p.n.name).width / 2 + 6;
-      if (placed.some(q => Math.abs(q.x - x) < q.hw + hw && Math.abs(q.y - y) < 16)) return; placed.push({x, y, hw}); g.fillText(p.n.name, x, y); });
-    requestAnimationFrame(frame);
-  }
-  requestAnimationFrame(frame);
-})();
-
-// Light or dark: follows the computer's setting until the sun/moon button picks one.
-(() => {
-  const b = document.getElementById('theme-btn'), root = document.documentElement;
-  const set = (t, save) => { root.dataset.theme = t; if (save) { try { localStorage.setItem('vca-site-theme', t); } catch (e) {} }
-    const next = t === 'dark' ? 'light' : 'dark'; b.setAttribute('aria-label', 'Switch to the ' + next + ' theme'); b.title = 'Switch to the ' + next + ' theme';
-    if (window.vcaNetTheme) window.vcaNetTheme(); };
-  b.addEventListener('click', () => set(root.dataset.theme === 'dark' ? 'light' : 'dark', true));
-  set(root.dataset.theme === 'light' ? 'light' : 'dark', false);
-  matchMedia('(prefers-color-scheme: light)').addEventListener('change', e => { let saved = null; try { saved = localStorage.getItem('vca-site-theme'); } catch (x) {} if (!saved) set(e.matches ? 'light' : 'dark', false); });
-})();
-
-// Sections rise into view as you scroll; the header turns solid once you leave the first screen.
-(() => {
-  const els = document.querySelectorAll('[data-reveal]');
-  if (!('IntersectionObserver' in window)) { els.forEach(e => e.classList.add('in')); return; }
-  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), {rootMargin: '0px 0px -8% 0px', threshold: 0.08});
-  els.forEach(e => io.observe(e));
-  // When a menu link jumps to a section, start its fade-in at once so it has finished when the scroll arrives.
-  const showSection = hash => { const t = hash && hash.length > 1 && document.getElementById(hash.slice(1));
-    if (t) t.querySelectorAll('[data-reveal]').forEach(e => { e.classList.add('in'); io.unobserve(e); }); };
-  document.addEventListener('click', e => { const a = e.target.closest && e.target.closest('a[href^="#"]'); if (a) showSection(a.getAttribute('href')); });
-  showSection(location.hash);
-  const hd = document.querySelector('header'), onScroll = () => hd.classList.toggle('scrolled', scrollY > 40);
-  addEventListener('scroll', onScroll, {passive: true}); onScroll();
-})();
-</script>
-<script>
-(() => {
-  const cv = document.querySelector('.circuit'); if (!cv || !cv.getContext) return;
-  const ctx = cv.getContext('2d');
-
-  // ---- seeded noise, so the picture is the same on every visit ----
-  const hash = (x, y) => { let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) | 0;
-    h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
-  const noise = (x, y) => { const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
-    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
-    const a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
-    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v; };
-  const fbm = (x, y, oct) => { let s = 0, amp = 0.5, f = 1, n = 0;
-    for (let i = 0; i < oct; i++) { s += amp * noise(x * f + i * 17.3, y * f - i * 9.1); n += amp; f *= 2.03; amp *= 0.5; }
-    return s / n; };
-  const mulberry = a => () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  const clamp = v => v < 0 ? 0 : v > 1 ? 1 : v;
-  const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
-  const hex = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
-
-  // Dark: deep navy shadows rising to lilac highlights. Light: white paper with soft indigo shading.
-  const THEMES = {
-    dark: { stops: [[0, '#040714'], [0.34, '#0a1033'], [0.58, '#18216a'], [0.78, '#3341a6'], [0.93, '#7d8cec'], [1, '#c9d2ff']],
-            tint: '#1fa6c4', line: '199,210,254', pad: '103,232,249', lineA: 0.27 },
-    light: { stops: [[0, '#ffffff'], [0.34, '#f5f6ff'], [0.58, '#e2e6fd'], [0.78, '#bcc4f6'], [0.93, '#8794ea'], [1, '#5560d3']],
-             tint: '#7dd3e6', line: '55,48,163', pad: '8,145,178', lineA: 0.22 },
-  };
-  const ramp = stops => { const out = new Uint8ClampedArray(256 * 3), S = stops.map(([t, c]) => [t, hex(c)]);
-    for (let i = 0; i < 256; i++) { const t = i / 255; let k = 0; while (k < S.length - 2 && t > S[k + 1][0]) k++;
-      const [t0, c0] = S[k], [t1, c1] = S[k + 1], f = clamp((t - t0) / (t1 - t0));
-      for (let j = 0; j < 3; j++) out[i * 3 + j] = c0[j] + (c1[j] - c0[j]) * f; }
-    return out; };
-
-  let doneFor = '';
-  function render() {
-    const r = cv.getBoundingClientRect(); if (!r.width || !r.height) return;
-    const light = document.documentElement.dataset.theme === 'light', T = light ? THEMES.light : THEMES.dark;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2), W = r.width, H = r.height;
-    const key = [light, Math.round(W), Math.round(H), dpr].join(':'); if (key === doneFor) return; doneFor = key;
-    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-    const narrow = W < 900;
-
-    // Where the 3D network sits on the page (the picture is pinned, so use its place at the top of the page).
-    const net = document.querySelector('.hero-net'), nr = net && net.getBoundingClientRect();
-    const cx = nr && nr.width ? nr.left + nr.width / 2 : W * 0.68;
-    const cy = nr && nr.width ? nr.top + window.scrollY + nr.height / 2 : H * 0.36;
-
-    // Brightest behind the network, calm where the headline is, so the text keeps its contrast.
-    const glow = (x, y) => { const dx = (x - cx) / (narrow ? W * 0.95 : W * 0.48), dy = (y - cy) / (narrow ? H * 0.36 : H * 0.7);
-      return Math.exp(-(dx * dx + dy * dy) * 1.5); };
-    const calm = (x, y) => narrow ? 1 - 0.7 * smooth(H * 0.34, H * 0.48, y) : 0.3 + 0.7 * smooth(W * 0.36, W * 0.6, x);
-    // capped below the lightest colours, so the network's lilac lines and nodes stay brighter than the clouds
-    const level = (x, y) => 0.26 + (light ? 0.6 : 0.52) * glow(x, y) * calm(x, y);
-
-    // ---- clouds: warped noise, drawn small and scaled up smoothly ----
-    const cell = 5, gw = Math.ceil(W / cell), gh = Math.ceil(H / cell);
-    const small = document.createElement('canvas'); small.width = gw; small.height = gh;
-    const sx = small.getContext('2d'), img = sx.createImageData(gw, gh), px = img.data;
-    const pal = ramp(T.stops), tint = hex(T.tint), sc = 1 / 210;
-    for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
-      const x = i * cell, y = j * cell, nx = x * sc, ny = y * sc;
-      const q = fbm(nx + 3.1, ny - 1.7, 4), w = fbm(nx + 1.9 * q, ny + 1.9 * q + 5.2, 5);
-      const v = clamp((w - 0.3) / 0.42) * level(x, y), idx = Math.min(255, Math.round(v * 255)) * 3;
-      const tw = 0.28 * smooth(0.55, 0.8, v) * fbm(nx * 1.6 - 7, ny * 1.6 + 2, 3);
-      const o = (j * gw + i) * 4;
-      px[o] = pal[idx] + (tint[0] - pal[idx]) * tw;
-      px[o + 1] = pal[idx + 1] + (tint[1] - pal[idx + 1]) * tw;
-      px[o + 2] = pal[idx + 2] + (tint[2] - pal[idx + 2]) * tw;
-      px[o + 3] = 255;
-    }
-    sx.putImageData(img, 0, 0);
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(small, 0, 0, cv.width, cv.height);
-    // a faint mosaic over the clouds, for the digital texture
-    ctx.imageSmoothingEnabled = false; ctx.globalAlpha = light ? 0.1 : 0.14;
-    ctx.drawImage(small, 0, 0, gw, gh, 0, 0, cv.width, cv.height);
-    const block = document.createElement('canvas'); block.width = Math.ceil(gw / 3); block.height = Math.ceil(gh / 3);
-    block.getContext('2d').drawImage(small, 0, 0, block.width, block.height);
-    ctx.drawImage(block, 0, 0, cv.width, cv.height);
-    ctx.globalAlpha = 1; ctx.imageSmoothingEnabled = true;
-
-    // ---- circuit traces: bundles of parallel lines with 45 degree bends, ending in pads ----
-    // traces go on their own layer, faded out under the top bar so the logo and menu sit on clean background
-    const layer = document.createElement('canvas'); layer.width = cv.width; layer.height = cv.height;
-    const tc = layer.getContext('2d'); tc.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const rnd = mulberry(20261211), G = 12;
-    const unitNormal = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1; return [-dy / l, dx / l]; };
-    const offset = (pts, o) => pts.map((p, i) => {
-      const n1 = i > 0 ? unitNormal(pts[i - 1], p) : null, n2 = i < pts.length - 1 ? unitNormal(p, pts[i + 1]) : null;
-      let n = n1 || n2;
-      if (n1 && n2) { const mx = n1[0] + n2[0], my = n1[1] + n2[1], ml = Math.hypot(mx, my) || 1, m = [mx / ml, my / ml];
-        const k = 1 / Math.max(0.5, m[0] * n1[0] + m[1] * n1[1]); n = [m[0] * k, m[1] * k]; }
-      return [p[0] + n[0] * o, p[1] + n[1] * o]; });
-    const want = Math.round(W * H / (narrow ? 9000 : 12000));
-    tc.lineCap = 'round'; tc.lineJoin = 'miter';
-    for (let tries = 0, made = 0; tries < want * 6 && made < want; tries++) {
-      const x0 = Math.round(rnd() * W / G) * G, y0 = Math.round(rnd() * H / G) * G, here = level(x0, y0);
-      if (rnd() > 0.15 + 0.85 * here) continue;
-      made++;
-      const base = Math.floor(rnd() * 4) * 90, turn = rnd() < 0.5 ? 45 : -45, segs = 2 + Math.floor(rnd() * 4);
-      const pts = [[x0, y0]]; let x = x0, y = y0;
-      for (let k = 0; k < segs; k++) {
-        const ang = (k % 2 ? base + turn * (k % 4 === 1 ? 1 : -1) : base) * Math.PI / 180;
-        const L = k % 2 ? 14 + rnd() * 34 : 30 + rnd() * 150;
-        x += Math.cos(ang) * L; y += Math.sin(ang) * L; pts.push([x, y]);
-      }
-      const n = 1 + Math.floor(Math.pow(rnd(), 1.6) * 6), gap = 5;
-      const a = T.lineA * (0.45 + 0.55 * rnd()) * (0.18 + 0.82 * calm(x0, y0));
-      const glowPad = rnd() < 0.18;
-      for (let m = 0; m < n; m++) {
-        const line = offset(pts, (m - (n - 1) / 2) * gap);
-        tc.strokeStyle = `rgba(${T.line},${a.toFixed(3)})`; tc.lineWidth = 1;
-        tc.beginPath(); tc.moveTo(line[0][0], line[0][1]);
-        for (let k = 1; k < line.length; k++) tc.lineTo(line[k][0], line[k][1]);
-        tc.stroke();
-        const [sxp, syp] = line[0], [ex, ey] = line[line.length - 1];
-        tc.beginPath(); tc.arc(sxp, syp, 2, 0, Math.PI * 2); tc.stroke();
-        if (glowPad) { tc.shadowColor = `rgba(${T.pad},.9)`; tc.shadowBlur = 6; tc.fillStyle = `rgba(${T.pad},${Math.min(0.9, a * 2.4).toFixed(3)})`; }
-        else tc.fillStyle = `rgba(${T.line},${Math.min(0.8, a * 1.6).toFixed(3)})`;
-        tc.beginPath(); tc.arc(ex, ey, glowPad ? 2.2 : 1.7, 0, Math.PI * 2); tc.fill();
-        tc.shadowBlur = 0;
-      }
-    }
-    tc.setTransform(1, 0, 0, 1, 0, 0); tc.globalCompositeOperation = 'destination-in';
-    const fade = tc.createLinearGradient(0, 56 * dpr, 0, 120 * dpr);
-    fade.addColorStop(0, 'rgba(0,0,0,0)'); fade.addColorStop(1, '#000');
-    tc.fillStyle = fade; tc.fillRect(0, 0, layer.width, layer.height);
-    ctx.drawImage(layer, 0, 0);
-  }
-
-  render();
-  // Redraw when the theme changes, or when the width changes (not when a phone's address bar slides).
-  new MutationObserver(render).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  let lastW = innerWidth, t = 0;
-  addEventListener('resize', () => { if (innerWidth === lastW) return; lastW = innerWidth;
-    clearTimeout(t); t = setTimeout(render, 200); });
-})();
-</script>
-<script>
-/* Sliding strips: add hidden copies until a strip covers the whole screen, and slide by exactly one set. */
-(() => {
-  const fill = () => document.querySelectorAll('.slides .track').forEach(tr => {
-    const first = tr.querySelector('.set'), step = first && first.getBoundingClientRect().width;
-    if (!step) return;
-    const need = Math.ceil(tr.parentElement.getBoundingClientRect().width / step) + 1;
-    for (let n = tr.querySelectorAll('.set').length; n < need; n++) {
-      const copy = first.cloneNode(true); copy.setAttribute('aria-hidden', 'true'); tr.appendChild(copy);
-    }
-    tr.style.setProperty('--shift', -step + 'px');
-  });
-  fill();
-  if (document.fonts) document.fonts.ready.then(fill);
-  let w = innerWidth;
-  addEventListener('resize', () => { if (innerWidth !== w) { w = innerWidth; fill(); } });
+  // "Why?" opens the answer it points to.
+  $('a[href="#why-warning"]').addEventListener('click', () => { $('#why-warning').open = true; });
 })();
 </script>
 </body>
