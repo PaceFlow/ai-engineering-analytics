@@ -8,8 +8,8 @@
 <meta name="description" content="See if your AI setup changes helped. Free, runs on your computer, nothing uploaded.">
 <style>
 /* Same look as the VCA app: one indigo band, serif headings, fine lines, plenty of space. */
-:root{color-scheme:light;--bg:#fff;--soft:#f6f6fb;--ink:#17172b;--muted:#5c5d73;--line:#e3e3ec;--control:#85869c;--accent:#3432a8;--on-accent:#fff;--bar:#a5a4dc;--good:#17693b;--good-bg:#e6f4ec;--band:#23215f;--serif:Georgia,"Iowan Old Style","Times New Roman",serif}
-[data-theme="dark"]{color-scheme:dark;--bg:#12121c;--soft:#1c1c2a;--ink:#ededf5;--muted:#a5a6bb;--line:#2e2e40;--control:#73748c;--accent:#aeadff;--on-accent:#14142b;--bar:#57559e;--good:#7fd6a2;--good-bg:#16301f;--band:#1f1d52}
+:root{color-scheme:light;--bg:#fff;--soft:#f3f3ff;--ink:#17172b;--muted:#5c5d73;--line:#e2e2f2;--control:#85869c;--accent:#4946e0;--on-accent:#fff;--bar:#b3b1ff;--good:#17693b;--good-bg:#e6f4ec;--band:#4946e0;--serif:Georgia,"Iowan Old Style","Times New Roman",serif}
+[data-theme="dark"]{color-scheme:dark;--bg:#191928;--soft:#25253a;--ink:#ededf5;--muted:#b4b5cc;--line:#383850;--control:#73748c;--accent:#b9b8ff;--on-accent:#14142b;--bar:#6c69cf;--good:#7fd6a2;--good-bg:#16301f;--band:#4340cf}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Segoe UI",system-ui,sans-serif}
@@ -24,8 +24,8 @@ section{padding-block:72px 0;scroll-margin-top:0}
 .muted{color:var(--muted)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 button{font:inherit;color:inherit;cursor:pointer}
-.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:10px 28px;border-radius:999px;background:var(--accent);color:var(--on-accent);font-weight:600;text-decoration:none;box-shadow:0 6px 18px rgba(35,33,95,.28);transition:filter .2s ease,box-shadow .2s ease,transform .12s ease}
-.btn:hover{filter:brightness(1.12);box-shadow:0 8px 24px rgba(35,33,95,.36)}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:10px 28px;border-radius:999px;background:var(--accent);color:var(--on-accent);font-weight:600;text-decoration:none;box-shadow:0 6px 18px rgba(73,70,224,.28);transition:filter .2s ease,box-shadow .2s ease,transform .12s ease}
+.btn:hover{filter:brightness(1.12);box-shadow:0 8px 24px rgba(73,70,224,.36)}
 .btn:active{transform:translateY(1px) scale(.99)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 code{font:14px/1.6 Consolas,ui-monospace,monospace;overflow-wrap:anywhere}
@@ -38,8 +38,8 @@ nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px 28px;padding-block:20
 .logo{margin:0 auto 0 0;font-size:24px;letter-spacing:.04em;text-decoration:none}
 nav button{background:none;border:0;padding:0;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px}
 .hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:64px;align-items:center;padding-block:56px 88px}
-.hero>:first-child p{color:#d9d8f3;font-size:19px;max-width:34em}
-.hero .btn{margin-top:14px;background:#fff;color:#23215f}
+.hero>:first-child p{color:#ececff;font-size:19px;max-width:34em}
+.hero .btn{margin-top:14px;background:#fff;color:#4946e0}
 .hero>:first-child .small{font-size:15px;margin:18px 0 0}
 .card{background:var(--bg);color:var(--ink);border-radius:14px;padding:28px}
 .card p.muted{font-size:14px;margin-bottom:4px}
@@ -99,9 +99,9 @@ footer .in{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 24p
 }
 </style>
 <script>
-/* Pick the theme before the page paints: the one chosen here before, else the computer's setting. */
+/* Pick the theme before the page paints: the one chosen here before, else light. */
 (function () { var t; try { t = localStorage.getItem('vca-site-theme'); } catch (e) {}
-  if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  if (t !== 'light' && t !== 'dark') t = 'light';
   document.documentElement.dataset.theme = t; })();
 </script>
 </head>

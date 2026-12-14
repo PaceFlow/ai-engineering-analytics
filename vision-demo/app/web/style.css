@@ -1,7 +1,7 @@
 /* One indigo band, serif headings, fine lines, smooth pill controls. No pictures or 3D.
    Fonts come from the computer, because VCA loads nothing from the internet. */
-:root{color-scheme:light;--bg:#fff;--soft:#f6f6fb;--ink:#17172b;--muted:#5c5d73;--line:#e3e3ec;--control:#85869c;--accent:#3432a8;--on-accent:#fff;--bar:#a5a4dc;--good:#17693b;--good-bg:#e6f4ec;--bad:#a72a1e;--bad-bg:#fcebe8;--band:#23215f;--lift:0 1px 2px rgba(20,18,80,.06),0 4px 14px rgba(40,38,150,.1);--glow:0 6px 18px rgba(52,50,168,.28);--serif:Georgia,"Iowan Old Style","Times New Roman",serif}
-[data-theme="dark"]{color-scheme:dark;--bg:#12121c;--soft:#1c1c2a;--ink:#ededf5;--muted:#a5a6bb;--line:#2e2e40;--control:#73748c;--accent:#aeadff;--on-accent:#14142b;--bar:#57559e;--good:#7fd6a2;--good-bg:#16301f;--bad:#ff9f94;--bad-bg:#3a1c19;--band:#1f1d52;--lift:0 1px 2px rgba(0,0,0,.4),0 4px 14px rgba(0,0,0,.3);--glow:0 6px 18px rgba(0,0,0,.4)}
+:root{color-scheme:light;--bg:#fff;--soft:#f3f3ff;--ink:#17172b;--muted:#5c5d73;--line:#e2e2f2;--control:#85869c;--accent:#4946e0;--on-accent:#fff;--bar:#b3b1ff;--good:#17693b;--good-bg:#e6f4ec;--bad:#a72a1e;--bad-bg:#fcebe8;--band:#4946e0;--lift:0 1px 2px rgba(20,18,80,.06),0 4px 14px rgba(40,38,150,.1);--glow:0 6px 18px rgba(73,70,224,.3);--serif:Georgia,"Iowan Old Style","Times New Roman",serif}
+[data-theme="dark"]{color-scheme:dark;--bg:#191928;--soft:#25253a;--ink:#ededf5;--muted:#b4b5cc;--line:#383850;--control:#73748c;--accent:#b9b8ff;--on-accent:#14142b;--bar:#6c69cf;--good:#7fd6a2;--good-bg:#16301f;--bad:#ff9f94;--bad-bg:#3a1c19;--band:#4340cf;--lift:0 1px 2px rgba(0,0,0,.4),0 4px 14px rgba(0,0,0,.3);--glow:0 6px 18px rgba(0,0,0,.4)}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Segoe UI",system-ui,sans-serif}
@@ -25,11 +25,11 @@ small{font-size:13px}
 .logo{margin-right:auto;font-size:22px;letter-spacing:.04em;color:#fff;text-decoration:none}
 .band .in{padding-top:28px;padding-bottom:44px}
 .band p:last-child{margin-bottom:0}
-.band p,.band .head-info{color:#d9d8f3}
+.band p,.band .head-info{color:#ececff}
 .topbar .link,.band a{color:#fff}
 .topbar :focus-visible,.band :focus-visible{outline-color:#fff}
 .band .btn,.band select{background-color:rgba(255,255,255,.08);border-color:rgba(255,255,255,.5);box-shadow:none;color:#fff}
-.band select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23d9d8f3' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.band select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23ececff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
 .band .btn:hover,.band select:hover{background-color:rgba(255,255,255,.18);border-color:#fff}
 .band option{background:var(--bg);color:var(--ink)}
 .head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin-bottom:12px}
@@ -37,7 +37,7 @@ small{font-size:13px}
 .head-info{display:flex;flex-wrap:wrap;align-items:center;gap:10px 28px}
 .head-info label{max-width:100%}
 #answer{margin-top:36px;padding-top:28px;border-top:1px solid rgba(255,255,255,.2)}
-#answer h2{font:inherit;color:#d9d8f3;margin-bottom:4px}
+#answer h2{font:inherit;color:#ececff;margin-bottom:4px}
 .big{font-size:clamp(30px,4.6vw,44px);line-height:1.15;margin-bottom:10px}
 .band p.big{color:#fff}
 
@@ -180,7 +180,7 @@ dd{margin:0 0 12px;color:var(--muted)}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 @media print{
-  :root,[data-theme]{color-scheme:light;--bg:#fff;--soft:#fff;--ink:#000;--muted:#444;--line:#ccc;--accent:#3432a8;--bar:#a5a4dc;--good:#17693b;--bad:#a72a1e;--band:#fff}
+  :root,[data-theme]{color-scheme:light;--bg:#fff;--soft:#fff;--ink:#000;--muted:#444;--line:#ccc;--accent:#4946e0;--bar:#b3b1ff;--good:#17693b;--bad:#a72a1e;--band:#fff}
   .topbar,.no-print{display:none!important}
   .band,.band p,.band p.big,.band .head-info,#answer h2,.band select{color:#000}
   .band .in{padding-top:0;padding-bottom:0}

@@ -50,7 +50,7 @@ Its install steps clone the `feat/vca-vision-demo` branch of this repository and
 2. **Choose a project.** Every git project the tools worked in. Any other folder can be added by path.
 3. **See the dashboard.** One page, top to bottom: whether your AI setup changes helped, the AI results with graphs (see below), a short to-do list, activity per day (tasks, commits, prompts, cost), the list of setup changes with before and after numbers, and branches not merged yet. It opens on the branch with the most AI setup changes; the Branch menu switches to another.
 
-The look is simple on purpose: an indigo title band, serif headings, smooth rounded controls, simple graphs and short text, with no pictures or 3D. It follows the computer's light or dark setting until you pick one. **Save as PDF** always prints in light.
+The look is simple on purpose: an indigo title band, serif headings, smooth rounded controls, simple graphs and short text, with no pictures or 3D. It opens in light mode until you pick dark. **Save as PDF** always prints in light.
 
 ## AI results
 

@@ -6,9 +6,9 @@
 <title>VCA</title>
 <link rel="stylesheet" href="style.css">
 <script>
-/* Pick the theme before the page paints: the one chosen last time, else the computer's setting. */
+/* Pick the theme before the page paints: the one chosen last time, else light. */
 (function () { var t; try { t = JSON.parse(localStorage.getItem('vca.theme')); } catch (e) {}
-  if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  if (t !== 'light' && t !== 'dark') t = 'light';
   document.documentElement.dataset.theme = t; })();
 </script>
 </head>
