@@ -28,7 +28,7 @@ python -m pip install pyinstaller
 python vision-demo/app/build_exe.py
 ```
 
-This writes `vision-demo/app/dist/VCA.exe` (about 10 MB, ignored by git). The public page
+This writes `vision-demo/app/dist/VCA.exe` (about 14 MB, ignored by git). The public page
 downloads it from the GitHub release tagged `vca-preview`, so upload each new build there as
 `VCA.exe`. That tag doesn't match `v*.*.*`, so it doesn't start the product release workflow.
 The file isn't code-signed, so Windows SmartScreen shows "Windows protected your PC" until it is;
