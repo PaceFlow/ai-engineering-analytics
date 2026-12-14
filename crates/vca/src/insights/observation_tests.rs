@@ -1137,3 +1137,72 @@ fn goal_reworking_earlier_ai_lines_is_labeled_rework_over_its_own_work_kind() ->
     assert_eq!(goal.work_kind_source, "relation");
     Ok(())
 }
+#[test]
+fn summarize_totals_and_work_kind_counts_across_goals() -> Result<()> {
+    let c = db()?;
+    session(
+        &c,
+        "feat_one",
+        "2026-10-01T10:00:00Z",
+        "2026-10-01T10:10:00Z",
+        100,
+    )?;
+    session(
+        &c,
+        "fix_one",
+        "2026-10-02T10:00:00Z",
+        "2026-10-02T10:20:00Z",
+        200,
+    )?;
+    finish(&c, "feat_one", "feature_request")?;
+    finish(&c, "fix_one", "bug_fix")?;
+    c.execute(
+        "INSERT OR REPLACE INTO classification_override(unit_kind,unit_key,question_id,label)
+         VALUES('task','codex|feat_one|0','work_kind','feature')",
+        [],
+    )?;
+    c.execute(
+        "INSERT OR REPLACE INTO classification_override(unit_kind,unit_key,question_id,label)
+         VALUES('task','codex|fix_one|0','work_kind','defect')",
+        [],
+    )?;
+    refresh(&c)?;
+
+    let rows = work::items(&c)?;
+    assert_eq!(rows.len(), 2);
+    let summary = work::summarize(&rows);
+    assert_eq!(summary.count, 2);
+    assert_eq!(summary.total_tokens, 300);
+    assert!(summary.total_cost_usd.is_some());
+    assert_eq!(summary.verified, 2);
+    assert_eq!(summary.by_work_kind.get("feature"), Some(&1));
+    assert_eq!(summary.by_work_kind.get("defect"), Some(&1));
+    Ok(())
+}
+#[test]
+fn work_item_json_includes_computed_cost_and_time_fields() -> Result<()> {
+    let c = db()?;
+    session(
+        &c,
+        "solo",
+        "2026-10-01T10:00:00Z",
+        "2026-10-01T10:15:00Z",
+        150,
+    )?;
+    finish(&c, "solo", "feature_request")?;
+
+    let rows = work::items(&c)?;
+    let w = &rows[0];
+    let json = serde_json::to_value(work::WorkItemJson::from(w))?;
+    assert_eq!(json["total_tokens"], serde_json::json!(w.total_tokens()));
+    assert_eq!(json["cycle_minutes"], serde_json::json!(w.cycle_minutes()));
+    assert_eq!(
+        json["active_minutes"],
+        serde_json::json!(w.active_minutes())
+    );
+    assert!(json["cost_usd"].is_number());
+    // The flattened `WorkItem` fields are still present alongside the computed ones.
+    assert_eq!(json["id"], serde_json::json!(w.id));
+    assert_eq!(json["work_kind"], serde_json::json!("feature"));
+    Ok(())
+}

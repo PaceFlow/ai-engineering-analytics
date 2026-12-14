@@ -182,6 +182,61 @@ impl WorkItem {
         total
     }
 }
+/// `WorkItem` plus its computed cost/time fields, for JSON output only.
+/// `WorkItem`'s own `#[derive(Serialize)]` never includes method results, so
+/// without this wrapper `--json` silently drops the numbers the text reports
+/// show (cost, tokens, cycle/active minutes) and a consumer would have to
+/// re-derive them from the raw `usage`/`activity` arrays.
+#[derive(Serialize)]
+pub struct WorkItemJson<'a> {
+    #[serde(flatten)]
+    pub item: &'a WorkItem,
+    pub cost_usd: Option<f64>,
+    pub total_tokens: i64,
+    pub native_tokens: Option<i64>,
+    pub cycle_minutes: Option<f64>,
+    pub active_minutes: f64,
+}
+impl<'a> From<&'a WorkItem> for WorkItemJson<'a> {
+    fn from(item: &'a WorkItem) -> Self {
+        WorkItemJson {
+            item,
+            cost_usd: item.api_equivalent_cost_total(),
+            total_tokens: item.total_tokens(),
+            native_tokens: item.native_tokens(),
+            cycle_minutes: item.cycle_minutes(),
+            active_minutes: item.active_minutes(),
+        }
+    }
+}
+/// Roll-up totals across a set of goals, for `vca work list`'s summary line.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct WorkSummary {
+    pub count: usize,
+    pub total_cost_usd: Option<f64>,
+    pub total_tokens: i64,
+    pub total_active_minutes: f64,
+    pub verified: usize,
+    pub by_work_kind: BTreeMap<String, usize>,
+}
+pub fn summarize(rows: &[WorkItem]) -> WorkSummary {
+    let mut out = WorkSummary {
+        count: rows.len(),
+        ..WorkSummary::default()
+    };
+    for w in rows {
+        if let Some(cost) = w.api_equivalent_cost_total() {
+            out.total_cost_usd = Some(out.total_cost_usd.unwrap_or(0.0) + cost);
+        }
+        out.total_tokens += w.total_tokens();
+        out.total_active_minutes += w.active_minutes();
+        if w.verified {
+            out.verified += 1;
+        }
+        *out.by_work_kind.entry(w.work_kind.clone()).or_insert(0) += 1;
+    }
+    out
+}
 
 pub fn union_minutes(mut intervals: Vec<(i64, i64)>) -> f64 {
     intervals.sort_unstable();
