@@ -184,6 +184,14 @@ Habits are judged per task as followed, not followed, n/a (e.g. nothing was buil
 
 `paceflow habits` compares tasks that followed a habit with those that did not on completion, corrections, loops and median cost, with sample sizes. The comparison is correlation, not causation. In the TUI, the Conversation tab shows the stage and request of each turn, the Tasks tab shows each task's stage path, Practices lists the habits first, and `e` on a turn corrects its stage or request kind. Your corrections become gold labels for `paceflow classify eval`.
 
+### Goals, setup changes and work kind
+
+Tasks that serve the same goal are grouped into a **goal** (work item), even across sessions. `paceflow work list` prints each goal with its state, work kind, cost, tokens and conversation count. `paceflow work show <id>` shows its members and evidence. `paceflow work link` and `paceflow work unlink` correct the grouping by hand.
+
+Every task and goal has a **work kind**: `feature`, `defect`, `chore`, `rework` or `unclear`. The heuristic reads conventional-commit types, bug-labelled issues, branch prefixes and fix wording. Jev answers it when classification is on. A goal becomes `rework` when later AI work changes lines that earlier AI work wrote. Use `--work-kind` on `paceflow tasks` to filter. `paceflow daily` and `paceflow trends` show the **goal mix** by work kind: the share of goals, activity and tokens that went to each kind.
+
+`paceflow changes` lists **setup observations**: skills, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, hooks, models and tools, each with the date it took effect. Repository config is dated from git history. Global config such as `~/.claude/skills` is dated from the file's modification time. A deleted file stays undated, because there is no time to read. Record your own milestone with `paceflow changes add`. Then `paceflow trends --around <milestone-id>` compares the 28 days on either side of it.
+
 ### Interactive explorer
 
 `paceflow tui` opens the explorer (`--classic` opens the previous dashboard). `1`–`7` switch screens, `Enter` drills into the selected row, `Esc` returns exactly where you were, `[`/`]` step through siblings, `u` toggles sessions/tasks, `f` filters, `/` searches, `x` explains a number, `m`/`c` mark and compare, `M` logs a quota limit hit, `R` reloads and `?` lists everything.

@@ -1,38 +1,42 @@
-# VCA and Paceflow 0.3.0
+# VCA and Paceflow 0.4.0: our own loop
 
-This release separates the local analytics product into `vibe-coding-analytics` (Vibe Coding Analytics) and `paceflow`. Each crate installs only its own command. Paceflow includes the same analytics and adds backend synchronization, schedules, and setup hooks.
+This release covers the December phase of the [vision](../docs/VISION.md). VCA now groups sessions into goals and records setup changes as dated events. It classifies each goal as feature, defect, chore or rework, and reports cost, time and outcome per goal.
 
-Install either or both with `cargo install --locked vibe-coding-analytics` and `cargo install --locked paceflow`, or choose the matching prebuilt archive.
+Install either or both with `cargo install --locked vibe-coding-analytics` and `cargo install --locked paceflow`, or choose the matching prebuilt archive. Run `vca ingest` once after upgrading so that the new tables and labels get filled in.
 
-## Automatic history discovery in 0.3.0
+## Goals and tasks
 
-Both commands use the same analytics database at `~/.vca/vca.db`. On the first data-using command, either executable automatically discovers and copies previous history from these locations:
+- Sessions are split into tasks, and the tasks are grouped into goals (work items). `vca work list` and `vca work show` print each goal with its work kind, total cost and tokens.
+- `vca tasks`, `vca sessions`, `vca show` and `vca review` show time and cost to completion, the agents and models used, and the context that filled each call.
+- Usage is counted once per API call and priced per model from LiteLLM's public price map (`vca pricing`). Calls that report no usage show as unknown, not zero. Reasoning tokens are no longer counted twice.
+- Commits are credited to the goal that wrote their lines. VCA scans each repository once across its worktrees and clones.
+- Optional: Jev on OpenRouter can split tasks and label them (`vca classify`, opt-in, previewable).
 
-- `~/.paceflow/paceflow.db`
-- `~/.aieng/aieng.db`
-- `~/.aea/aea.db`
-- `~/.vibe/vca.db` (original VCA)
+## Setup changes as dated events
 
-Switching directly from an older Paceflow installation to VCA preserves your history without requiring you to run the new Paceflow first. Help and version commands do not migrate or create data.
+`vca changes` lists setup observations with the date they took effect. Repository config (skills, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, hooks) is dated from git history. Global config that git does not track, such as `~/.claude/skills` and `~/.cursor/skills`, is dated from the file's modification time. A deleted file stays undated. Add a milestone with `vca changes add`, and `vca trends --around <milestone-id>` compares the 28 days on either side of it.
 
-An existing valid `~/.vca/vca.db` always wins. Otherwise, the most recent usable historical database is selected by recorded session, code-change, or commit activity. If no activity timestamp exists, file modification time is used. Ties follow the order above. The application prints its selection and retains every original; databases are not merged.
+## Work kind
 
-Migration includes committed SQLite WAL data, upgrades and validates a temporary copy, and installs it atomically under a cross-process lock. Interrupted migration is retryable. If historical files exist but none can be read or upgraded, the command explains the failure rather than starting with empty history. A saved GitHub token is copied from the selected installation only if no shared token exists. Backend credentials stay separate under `~/.paceflow`.
+Every task and goal gets a work kind: `feature`, `defect`, `chore`, `rework` or `unclear`. The heuristic reads conventional-commit types, bug-labelled issues, branch prefixes and fix wording. Jev can answer it too. A goal becomes `rework` when later AI work changes lines that earlier AI work wrote. Filter tasks with `--work-kind`.
 
-Analytics-home precedence is `VCA_HOME`, `PACEFLOW_HOME`, `AIENG_HOME`, `AEA_HOME`, then your normal home. Each override names a **parent home directory**, not a database file; discovery is limited to that home. For example, `VCA_HOME=/tmp/analytics` puts shared data in `/tmp/analytics/.vca/vca.db`.
+## Cost, time and outcome per goal
 
-Upgrade older executables before using them again: they continue writing to their old databases, and changes made there after migration are not automatically merged. Both 0.3.0 commands share ingestion, reports, caches, and GitHub credentials. `ingest --fresh` rebuilds this shared data and resets upload cursors; it preserves credentials and original source history.
+`vca daily` and `vca trends` now group the **goal mix** by work kind instead of by the 12 intent labels. If you read that report already, note that its rows change from intent names to the five work kinds. Bug-work counters still use the `bug_fix` intent.
 
-### Recovery
+## Fixes
 
-Keep the original historical databases until you have verified the upgrade. If migration fails, fix permissions or restore a valid backup at the reported source path and retry. If a canonical database already exists, it is never overwritten automatically, including when it is corrupt. Stop running analytics commands and move the canonical database and any `-wal`/`-shm` sidecars aside to a backup location before restoring a complete backup or retrying discovery. Do not delete the historical originals to troubleshoot migration.
+- Claude Code: a session whose working directory changed partway through no longer splits into fragments. Each write is resolved against the directory that was in effect when it happened.
+- Cursor: the local client stopped recording real token counts in early 2026. VCA now adds the prompt overhead Cursor reports (system prompt, tools, rules, skills, MCP) to its text estimate. On a real session this moved the estimate from 676 to 81,628 tokens, against about 64,683 observed. These rows are tagged `estimated_text_with_overhead`.
+- `vca cost`: the Coverage column can no longer read above 100%.
+- Codex 0.160+, Cursor timing, resumed Claude sessions, and OpenCode 2 edits and skills are parsed correctly.
+- Incremental ingest after a parser upgrade no longer rewrites the whole database.
 
-## Configuration and compatibility
+## Known limits
 
-VCA uses `VCA_GITHUB_TOKEN`, `VCA_CURSOR_STATE_PATH`, `VCA_CURSOR_HISTORY_PATH`, and `VCA_OPENCODE_DB_PATH`. Paceflow retains the corresponding `PACEFLOW_*` overrides with shared `VCA_*` fallbacks. Backend credentials and scheduling remain in `~/.paceflow`; VCA does not authenticate with or contact the Paceflow backend.
+- The standalone `cursor-agent` CLI's sessions are not read yet.
+- Older Cursor models without a public price (for example `claude-3.5-sonnet`) show tokens but no cost.
 
-Existing Paceflow hooks and schedules continue invoking `paceflow`. Upgrade that executable before continuing scheduled use. Normalized event identities and backend payloads are preserved.
+## Upgrading from before 0.3.0
 
-## Release assets
-
-Both products have Windows x86_64 ZIPs, Linux x86_64 tarballs, macOS ARM64 tarballs, and SHA-256 checksums. ZIP and tarball layouts both include a product-and-target directory to match `cargo-binstall` metadata.
+The history discovery and migration notes from 0.3.0 still apply. See the [0.3.0 release](https://github.com/PaceFlow/ai-engineering-analytics/releases/tag/v0.3.0).
