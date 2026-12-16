@@ -74,7 +74,7 @@ pub fn milestones(conn: &Connection, repo: Option<&str>) -> Result<Vec<Milestone
         .collect::<rusqlite::Result<_>>()?)
 }
 pub fn observations(conn: &Connection, repo: Option<&str>) -> Result<Vec<Observation>> {
-    let mut stmt=conn.prepare("SELECT id,repo_root,identity,kind,fingerprint,observed_at,effective_at,previous_observed_at,source,state,provider,session_id,detail FROM setup_observation WHERE ?1 IS NULL OR repo_root IS NULL OR repo_root=?1 ORDER BY COALESCE(effective_at,observed_at),id")?;
+    let mut stmt=conn.prepare("SELECT id,repo_root,identity,kind,fingerprint,observed_at,effective_at,previous_observed_at,source,state,provider,session_id,detail FROM setup_observation WHERE ?1 IS NULL OR repo_root IS NULL OR repo_root=?1 ORDER BY COALESCE(effective_at,observed_at),observed_at,rowid")?;
     Ok(stmt
         .query_map([repo], |r| {
             Ok(Observation {
