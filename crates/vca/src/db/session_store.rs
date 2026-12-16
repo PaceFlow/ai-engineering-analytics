@@ -42,6 +42,14 @@ impl AgentKind {
 pub enum TokenSource {
     Reported,
     EstimatedText,
+    /// Same text-length estimate as `EstimatedText`, plus the session's
+    /// `promptTokenBreakdown` overhead (system prompt, tools, rules, skills,
+    /// mcp, subagents) applied once per user turn. Cursor stopped writing
+    /// real per-bubble `tokenCount` for almost all sessions starting around
+    /// 2026-03, so this is the common case now; kept distinct from
+    /// `EstimatedText` so sessions that got the richer estimate can be told
+    /// apart from the bare one in the db and future QA.
+    EstimatedTextWithOverhead,
 }
 
 impl TokenSource {
@@ -49,6 +57,7 @@ impl TokenSource {
         match self {
             Self::Reported => "reported",
             Self::EstimatedText => "estimated_text",
+            Self::EstimatedTextWithOverhead => "estimated_text_with_overhead",
         }
     }
 }
@@ -735,7 +744,10 @@ fn store_session_record_inner(conn: &Connection, record: &SessionRecord) -> Resu
     for (usage_index, usage) in record.usage.iter().enumerate() {
         let cost_source = if usage.reported_cost_usd.is_some_and(|cost| cost > 0.0) {
             "actual"
-        } else if usage.token_source == TokenSource::EstimatedText {
+        } else if matches!(
+            usage.token_source,
+            TokenSource::EstimatedText | TokenSource::EstimatedTextWithOverhead
+        ) {
             "estimated_text_tokens"
         } else {
             "estimated_from_tokens"
@@ -772,7 +784,13 @@ fn store_session_record_inner(conn: &Connection, record: &SessionRecord) -> Resu
         let availability = match usage.usage_available {
             Some(false) => "missing",
             Some(true) if usage.total_tokens() == 0 => "explicit_zero",
-            _ if usage.token_source == TokenSource::EstimatedText => "estimated",
+            _ if matches!(
+                usage.token_source,
+                TokenSource::EstimatedText | TokenSource::EstimatedTextWithOverhead
+            ) =>
+            {
+                "estimated"
+            }
             _ if usage.total_tokens() > 0 => "native",
             _ => "suspect_zero",
         };

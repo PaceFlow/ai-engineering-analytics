@@ -1942,7 +1942,7 @@ pub fn query_cost_report(conn: &Connection, args: &ReportArgs) -> Result<Vec<Cos
             .to_string(),
     );
     select.push(
-        "COUNT(DISTINCT CASE WHEN COALESCE(actual_cost_usd, estimated_cost_usd) IS NOT NULL THEN session_id END) AS priced_session_count"
+        "COUNT(DISTINCT CASE WHEN total_tokens > 0 AND COALESCE(actual_cost_usd, estimated_cost_usd) IS NOT NULL THEN session_id END) AS priced_session_count"
             .to_string(),
     );
     select.push(
@@ -4869,6 +4869,53 @@ mod tests {
         assert_eq!(rows[0].total_tokens, 1650);
         assert_eq!(rows[0].total_cost_usd, Some(0.0125));
         assert_eq!(rows[0].mainline_change_count, 1);
+        Ok(())
+    }
+
+    /// A session with no usage still gets `estimated_cost_usd = 0.0` (not NULL),
+    /// which must not count as "priced" — otherwise `priced_session_count` can
+    /// exceed `usage_session_count` and the Coverage ratio reads over 100%.
+    #[test]
+    fn cost_report_priced_session_count_excludes_zero_usage_sessions() -> Result<()> {
+        let conn = open_test_db()?;
+        conn.execute(
+            "INSERT INTO event_session_cost (
+                provider, session_id, repo_root, model_name, started_at, ended_at,
+                accepted_output_flag, accepted_total_changed_lines, input_tokens,
+                cached_input_tokens, output_tokens, reasoning_tokens, total_tokens,
+                estimated_cost_usd, actual_cost_usd, cost_source
+             ) VALUES
+                ('codex', 's1', '/tmp/repo', 'codex/gpt-5', '2026-03-17T09:00:00Z', '2026-03-17T09:30:00Z',
+                 0, 0, 1000, 0, 500, 0, 1500, 0.0125, NULL, 'estimated_from_tokens'),
+                ('codex', 's2', '/tmp/repo', 'codex/gpt-5', '2026-03-17T10:00:00Z', '2026-03-17T10:05:00Z',
+                 0, 0, 0, 0, 0, 0, 0, 0.0, NULL, 'tokens_unpriced')",
+            [],
+        )?;
+
+        let rows = query_cost_report(
+            &conn,
+            &ReportArgs {
+                weekly: false,
+                group_by: None,
+                from: None,
+                to: None,
+                repo: None,
+                all_projects: false,
+                provider: None,
+                task: None,
+                branch: None,
+                model: None,
+                limit: 50,
+            },
+        )?;
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session_count, 2);
+        assert_eq!(rows[0].usage_session_count, 1);
+        assert_eq!(
+            rows[0].priced_session_count, 1,
+            "the zero-usage, zero-cost session must not inflate priced_session_count past usage_session_count"
+        );
         Ok(())
     }
 
