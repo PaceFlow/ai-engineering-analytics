@@ -8,7 +8,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -615,6 +615,7 @@ impl TaskUnit {
             &self.task.turns,
             self.task.commits,
             self.task.subagents,
+            &self.task.commit_signals,
             level,
         );
         if self.kind == "task" {
@@ -849,16 +850,20 @@ struct TaskRef {
     harness: String,
     commits: i64,
     subagents: i64,
+    commit_signals: super::heuristic::TaskCommitSignals,
 }
 
 fn load_tasks(conn: &Connection, session: &SessionRef) -> Result<Vec<TaskRef>> {
+    let commit_signals =
+        load_commit_signals_for_session(conn, &session.provider, &session.session_id)?;
     let mut stmt = conn.prepare(
         "SELECT task_index, COALESCE(turn_list, ''), harness, commits, subagents FROM derived_task
          WHERE provider = ?1 AND session_id = ?2 ORDER BY task_index",
     )?;
     let rows = stmt.query_map(params![session.provider, session.session_id], |row| {
+        let index: i64 = row.get(0)?;
         Ok(TaskRef {
-            index: row.get(0)?,
+            index,
             turns: row
                 .get::<_, String>(1)?
                 .split(',')
@@ -867,9 +872,127 @@ fn load_tasks(conn: &Connection, session: &SessionRef) -> Result<Vec<TaskRef>> {
             harness: row.get(2)?,
             commits: row.get(3)?,
             subagents: row.get(4)?,
+            commit_signals: commit_signals.get(&index).cloned().unwrap_or_default(),
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Same evidence as `heuristic::load_commit_signals`, scoped to one session
+/// (cheap: `fact_commit_session_match` and `derived_task` are both indexed by
+/// provider/session_id) rather than a whole-database bulk pass.
+fn load_commit_signals_for_session(
+    conn: &Connection,
+    provider: &str,
+    session_id: &str,
+) -> Result<HashMap<i64, super::heuristic::TaskCommitSignals>> {
+    use super::heuristic::TaskCommitSignals;
+    use crate::insights::structure::parse_ts;
+
+    struct TaskWindow {
+        branch: Option<String>,
+        start: Option<i64>,
+        end: Option<i64>,
+    }
+    let mut stmt = conn.prepare(
+        "SELECT task_index, git_branch, started_at, last_activity_at FROM derived_task
+         WHERE provider = ?1 AND session_id = ?2",
+    )?;
+    let windows: HashMap<i64, TaskWindow> = stmt
+        .query_map(params![provider, session_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|(task, branch, started_at, last_activity_at)| {
+            (
+                task,
+                TaskWindow {
+                    branch,
+                    start: started_at.as_deref().and_then(parse_ts),
+                    end: last_activity_at
+                        .as_deref()
+                        .and_then(parse_ts)
+                        .map(|ms| ms + 4 * 3_600_000),
+                },
+            )
+        })
+        .collect();
+
+    let mut stmt = conn.prepare(
+        "SELECT sm.repo_root, sm.commit_sha, c.commit_time, c.subject
+         FROM fact_commit_session_match sm
+         JOIN fact_commit c ON c.repo_root = sm.repo_root AND c.commit_sha = sm.commit_sha
+         WHERE sm.provider = ?1 AND sm.session_id = ?2 AND sm.matched_lines > 0",
+    )?;
+    let commits: Vec<(String, String, i64, String)> = stmt
+        .query_map(params![provider, session_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|(repo_root, sha, time, subject)| {
+            parse_ts(&time).map(|time| (repo_root, sha, time, subject))
+        })
+        .collect();
+
+    let mut signals: HashMap<i64, TaskCommitSignals> = HashMap::new();
+    let mut per_task_shas: HashMap<i64, Vec<(String, String)>> = HashMap::new();
+    for (&task, window) in &windows {
+        let mut subjects = Vec::new();
+        let mut shas = Vec::new();
+        for (repo_root, sha, time, subject) in &commits {
+            let in_window = window.start.is_some_and(|start| *time >= start)
+                && window.end.is_none_or(|end| *time <= end);
+            if in_window {
+                subjects.push(subject.clone());
+                shas.push((repo_root.clone(), sha.clone()));
+            }
+        }
+        per_task_shas.insert(task, shas);
+        signals.insert(
+            task,
+            TaskCommitSignals {
+                branch: window.branch.clone(),
+                commit_subjects: subjects,
+                issue_bug_label: false,
+            },
+        );
+    }
+
+    let distinct_shas: Vec<(String, String)> = per_task_shas
+        .values()
+        .flatten()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !distinct_shas.is_empty() {
+        let bug_shas = super::heuristic::bug_labeled_commit_shas_among(conn, &distinct_shas)?;
+        if !bug_shas.is_empty() {
+            for (task, shas) in &per_task_shas {
+                let flagged = shas.iter().any(|(repo_root, sha)| {
+                    crate::event_identity::repo_key_for_repo_root(Some(repo_root))
+                        .is_some_and(|repo_key| bug_shas.contains(&(repo_key, sha.clone())))
+                });
+                if flagged && let Some(entry) = signals.get_mut(task) {
+                    entry.issue_bug_label = true;
+                }
+            }
+        }
+    }
+
+    Ok(signals)
 }
 
 /// Smallest overlap worth asking about; smaller overlaps keep the heuristic.
@@ -1057,6 +1180,7 @@ fn task_side(
         &info.turns,
         info.commits,
         info.subagents,
+        &info.commit_signals,
         Level::EvidenceOnly,
     );
     let mut side = json!({"turns": info.turns.len(), "evidence": built.state["evidence"]});
@@ -1715,6 +1839,7 @@ impl Runner<'_> {
                 &task.turns,
                 task.commits,
                 task.subagents,
+                &task.commit_signals,
                 level,
             );
             let questions = task_label_questions(built.level);
@@ -1787,6 +1912,7 @@ impl Runner<'_> {
                     &turn_ids,
                     task.commits,
                     task.subagents,
+                    &task.commit_signals,
                     level,
                 );
                 let (redacted, count) = redact(&head_tail(&instructions, 12_000));
@@ -1827,6 +1953,7 @@ impl Runner<'_> {
                 &task.turns,
                 task.commits,
                 task.subagents,
+                &task.commit_signals,
                 level,
             );
             let mut redactions = 0;
@@ -2302,6 +2429,7 @@ pub fn preview(
                 &task.turns,
                 task.commits,
                 task.subagents,
+                &task.commit_signals,
                 level,
             );
             let key = task_unit_key(&session.provider, &session.session_id, index);

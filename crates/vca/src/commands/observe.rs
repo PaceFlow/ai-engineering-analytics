@@ -431,6 +431,48 @@ fn code_status(code: &work::CodeOutcome) -> String {
         code.landed_commits, code.commits, reverted
     )
 }
+fn work_summary_line(summary: &work::WorkSummary) -> String {
+    let mix = summary
+        .by_work_kind
+        .iter()
+        .map(|(kind, count)| format!("{kind} {count}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    format!(
+        "— {} goals · {} · {} active · {} verified · {} —",
+        summary.count,
+        crate::explore::format::usd(summary.total_cost_usd),
+        crate::explore::format::minutes(Some(summary.total_active_minutes)),
+        summary.verified,
+        mix
+    )
+}
+/// Human-readable cost/time/outcome report for one goal (`vca work show <id>`
+/// without `--json`/`--explain`/`--evidence`).
+fn render_work_report(w: &work::WorkItem) -> String {
+    let verified = if w.verified { "verified" } else { "unverified" };
+    let native = w
+        .native_tokens()
+        .map(crate::explore::format::tokens)
+        .unwrap_or_else(|| "—".into());
+    format!(
+        "{} {}\n{} · {verified} · {} ({})\n{} · {} tokens ({} native)\n{} wall-clock · {} active\n{}attempts {} · validation failures {} · corrections {}\n",
+        w.id,
+        w.title,
+        w.state,
+        w.work_kind,
+        w.work_kind_source,
+        crate::explore::format::usd(w.api_equivalent_cost_total()),
+        crate::explore::format::tokens(w.total_tokens()),
+        native,
+        crate::explore::format::minutes(w.cycle_minutes()),
+        crate::explore::format::minutes(Some(w.active_minutes())),
+        code_status(&w.code),
+        w.attempts,
+        w.validation_failures,
+        w.corrections,
+    )
+}
 
 pub fn run_work(args: WorkArgs) -> Result<()> {
     let conn = crate::db::open()?;
@@ -441,24 +483,28 @@ pub fn run_work(args: WorkArgs) -> Result<()> {
                 .into_iter()
                 .filter(|w| scope.includes(w))
                 .collect();
+            let summary = work::summarize(&rows);
             if args.scope.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&envelope(&conn, &scope, &rows)?)?
-                );
+                let json_rows: Vec<_> = rows.iter().map(work::WorkItemJson::from).collect();
+                let mut envelope = envelope(&conn, &scope, &json_rows)?;
+                envelope["summary"] = serde_json::to_value(&summary)?;
+                println!("{}", serde_json::to_string_pretty(&envelope)?);
             } else {
-                for w in rows {
+                for w in &rows {
                     println!(
-                        "{} {} · {} · {} chats · {} min · {}{}",
+                        "{} {} · {} ({}) · {} · {} chats · {} min · {}{}",
                         w.id,
                         w.state,
                         w.intent,
+                        w.work_kind,
+                        crate::explore::format::usd(w.api_equivalent_cost_total()),
                         w.conversations,
                         num(w.cycle_minutes()),
                         code_status(&w.code),
                         w.title
                     );
                 }
+                println!("{}", work_summary_line(&summary));
             }
         }
         WorkCommand::Show {
@@ -494,11 +540,17 @@ pub fn run_work(args: WorkArgs) -> Result<()> {
                 } else {
                     print!("{}", crate::insights::investigation::text(&report));
                 }
-            } else {
+            } else if args.scope.json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&envelope(&conn, &scope, &rows[0])?)?
+                    serde_json::to_string_pretty(&envelope(
+                        &conn,
+                        &scope,
+                        work::WorkItemJson::from(&rows[0])
+                    )?)?
                 );
+            } else {
+                print!("{}", render_work_report(&rows[0]));
             }
         }
         WorkCommand::Link {

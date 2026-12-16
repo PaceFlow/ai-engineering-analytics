@@ -423,6 +423,10 @@ pub struct InsightFilterArgs {
     /// Outcome label filter (e.g. completed_verified, stalled)
     #[arg(long)]
     pub outcome: Option<String>,
+    /// Task-level work-kind label filter (feature, defect, chore, unclear).
+    /// "rework" is a goal-level override, not a task label, and never matches here.
+    #[arg(long)]
+    pub work_kind: Option<String>,
     /// Minimum API-equivalent cost
     #[arg(long)]
     pub min_cost: Option<f64>,

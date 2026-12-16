@@ -6,7 +6,7 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 use std::collections::{BTreeSet, HashMap};
 
-pub const QUESTION_VERSION: &str = "heuristic-3";
+pub const QUESTION_VERSION: &str = "heuristic-4";
 
 fn contains_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|word| text.contains(word))
@@ -169,6 +169,302 @@ pub fn task_intent(first_request: &str, mix: EditMix, reads: i64) -> &'static st
         return "ops_config";
     }
     "feature"
+}
+
+/// Commit- and branch-derived evidence for `task_work_kind`, loaded once per
+/// heuristic pass by `load_commit_signals`.
+#[derive(Debug, Clone, Default)]
+pub struct TaskCommitSignals {
+    pub branch: Option<String>,
+    pub commit_subjects: Vec<String>,
+    pub issue_bug_label: bool,
+}
+
+/// A commit subject's conventional-commit type, or a revert, mapped onto the
+/// feature/defect/chore split. `refactor` work is neither a new capability
+/// nor a reported repair, so it is a chore; a revert undoes something, so it
+/// counts as a defect even though it carries no conventional type of its own.
+fn conventional_commit_kind(subject: &str) -> Option<&'static str> {
+    let trimmed = subject.trim();
+    if crate::analytics::is_revert_commit_message(trimmed) {
+        return Some("defect");
+    }
+    let (head, _) = trimmed.split_once(':')?;
+    let type_token = head.split('(').next().unwrap_or(head).trim();
+    if type_token.is_empty() || type_token.contains(char::is_whitespace) {
+        return None;
+    }
+    match type_token.to_lowercase().as_str() {
+        "feat" | "feature" => Some("feature"),
+        "fix" | "revert" => Some("defect"),
+        "refactor" | "chore" | "docs" | "doc" | "test" | "tests" | "perf" | "ci" | "build"
+        | "style" => Some("chore"),
+        _ => None,
+    }
+}
+
+/// A branch name's leading path segment, mapped the same way as a
+/// conventional-commit type. Ticket-style branches (`PAC-1090-fix-...`) have
+/// no recognized prefix and fall through to the fix-like regex instead.
+fn branch_prefix_kind(branch: &str) -> Option<&'static str> {
+    let trimmed = branch.trim().trim_start_matches("origin/");
+    let prefix = trimmed.split('/').next().unwrap_or(trimmed).to_lowercase();
+    match prefix.as_str() {
+        "feat" | "feature" => Some("feature"),
+        "fix" | "hotfix" | "revert" => Some("defect"),
+        "chore" | "refactor" | "docs" | "doc" | "test" | "tests" | "perf" | "ci" | "build"
+        | "style" => Some("chore"),
+        _ => None,
+    }
+}
+
+/// `defect` beats `feature` beats `chore` when several commits in the same
+/// task disagree, so a defect fix buried in an otherwise-feature task is not
+/// hidden from the mix metric.
+fn pick_precedence(kinds: &[&'static str]) -> Option<&'static str> {
+    if kinds.contains(&"defect") {
+        Some("defect")
+    } else if kinds.contains(&"feature") {
+        Some("feature")
+    } else if kinds.contains(&"chore") {
+        Some("chore")
+    } else {
+        None
+    }
+}
+
+/// Feature/defect/chore for one task. Precedence, most to least authoritative:
+/// 1. A conventional-commit type (or revert) on an attributed commit.
+/// 2. A linked GitHub issue already labeled a bug.
+/// 3. The task's branch-name prefix.
+/// 4. The existing fix-like-commit-message regex, over commit subjects, the
+///    branch name, then the task's first request.
+/// 5. The already-computed `intent`/`purpose`/`corrective_subtype` labels.
+///
+/// `rework` is never returned here: it is decided from task relations, not
+/// from this per-task signal (see insights::work / explore::rework).
+pub fn task_work_kind(
+    first_request: &str,
+    intent: &str,
+    purpose: &str,
+    corrective_subtype: &str,
+    commits: &TaskCommitSignals,
+) -> &'static str {
+    let commit_kinds: Vec<&'static str> = commits
+        .commit_subjects
+        .iter()
+        .filter_map(|subject| conventional_commit_kind(subject))
+        .collect();
+    if let Some(kind) = pick_precedence(&commit_kinds) {
+        return kind;
+    }
+    if commits.issue_bug_label {
+        return "defect";
+    }
+    if let Some(kind) = commits.branch.as_deref().and_then(branch_prefix_kind) {
+        return kind;
+    }
+    let fix_like = commits
+        .commit_subjects
+        .iter()
+        .any(|subject| crate::analytics::is_fix_like_commit_message(subject))
+        || commits
+            .branch
+            .as_deref()
+            .is_some_and(crate::analytics::is_fix_like_commit_message)
+        || crate::analytics::is_fix_like_commit_message(first_request);
+    if fix_like {
+        return "defect";
+    }
+    if intent == "feature" {
+        return "feature";
+    }
+    if corrective_subtype == "defect_repair" {
+        return "defect";
+    }
+    if purpose == "new_capability" {
+        return "feature";
+    }
+    if purpose == "unknown" && intent == "other" {
+        return "unclear";
+    }
+    "chore"
+}
+
+/// `(repo_key, commit_sha)` pairs whose owning pull request fixes a GitHub
+/// issue already labeled a bug candidate.
+fn bug_labeled_commit_shas(conn: &Connection) -> Result<BTreeSet<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT lu.repo_key, lu.commit_sha
+         FROM fact_github_commit_pr_lookup lu
+         JOIN fact_github_issue_fix_pull_request fx
+           ON fx.repo_key = lu.repo_key AND fx.pr_number = lu.owning_pr_number
+         JOIN fact_github_issue gi
+           ON gi.repo_key = fx.repo_key AND gi.issue_number = fx.issue_number
+         WHERE gi.bug_candidate_flag = 1 AND lu.owning_pr_number IS NOT NULL",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Same as `bug_labeled_commit_shas`, filtered to `(repo_root, commit_sha)`
+/// pairs of interest, for callers (`classify::run`) that only need signals
+/// for one session's commits rather than the whole database. Filters by
+/// `commit_sha` alone (SHAs collide across repos only in theory); callers
+/// still check the resolved repo_key before trusting a match.
+pub(crate) fn bug_labeled_commit_shas_among(
+    conn: &Connection,
+    shas: &[(String, String)],
+) -> Result<BTreeSet<(String, String)>> {
+    if shas.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let placeholders = shas.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!(
+        "SELECT lu.repo_key, lu.commit_sha
+         FROM fact_github_commit_pr_lookup lu
+         JOIN fact_github_issue_fix_pull_request fx
+           ON fx.repo_key = lu.repo_key AND fx.pr_number = lu.owning_pr_number
+         JOIN fact_github_issue gi
+           ON gi.repo_key = fx.repo_key AND gi.issue_number = fx.issue_number
+         WHERE gi.bug_candidate_flag = 1 AND lu.owning_pr_number IS NOT NULL
+           AND lu.commit_sha IN ({placeholders})"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let sha_params: Vec<&str> = shas.iter().map(|(_, sha)| sha.as_str()).collect();
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(sha_params), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Per-task branch, commit subjects and bug-issue signal for `task_work_kind`.
+/// Commits are attributed to a task using the same window as
+/// `derived_task.commits` (insights::structure): from the task's start
+/// through 4 hours after its last activity.
+pub(crate) fn load_commit_signals(
+    conn: &Connection,
+) -> Result<HashMap<(String, String, i64), TaskCommitSignals>> {
+    use crate::insights::structure::parse_ts;
+
+    struct TaskWindow {
+        branch: Option<String>,
+        start: Option<i64>,
+        end: Option<i64>,
+    }
+    let mut stmt = conn.prepare(
+        "SELECT provider, session_id, task_index, git_branch, started_at, last_activity_at
+         FROM derived_task",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut windows: HashMap<(String, String, i64), TaskWindow> = HashMap::new();
+    for (provider, session_id, task, branch, started_at, last_activity_at) in rows {
+        windows.insert(
+            (provider, session_id, task),
+            TaskWindow {
+                branch,
+                start: started_at.as_deref().and_then(parse_ts),
+                end: last_activity_at
+                    .as_deref()
+                    .and_then(parse_ts)
+                    .map(|ms| ms + 4 * 3_600_000),
+            },
+        );
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT sm.provider, sm.session_id, sm.repo_root, sm.commit_sha, c.commit_time, c.subject
+         FROM fact_commit_session_match sm
+         JOIN fact_commit c ON c.repo_root = sm.repo_root AND c.commit_sha = sm.commit_sha
+         WHERE sm.matched_lines > 0",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // (repo_root, commit_sha, commit_time_ms, subject)
+    type SessionCommit = (String, String, i64, String);
+    let mut by_session: HashMap<(String, String), Vec<SessionCommit>> = HashMap::new();
+    for (provider, session_id, repo_root, sha, time, subject) in rows {
+        let Some(time) = parse_ts(&time) else {
+            continue;
+        };
+        by_session
+            .entry((provider, session_id))
+            .or_default()
+            .push((repo_root, sha, time, subject));
+    }
+
+    let mut signals: HashMap<(String, String, i64), TaskCommitSignals> = HashMap::new();
+    let mut per_task_shas: HashMap<(String, String, i64), Vec<(String, String)>> = HashMap::new();
+    let mut any_shas = false;
+    for (key, window) in &windows {
+        let (provider, session_id, _task) = key;
+        let mut subjects = Vec::new();
+        let mut shas = Vec::new();
+        if let Some(commits) = by_session.get(&(provider.clone(), session_id.clone())) {
+            for (repo_root, sha, time, subject) in commits {
+                let in_window = window.start.is_some_and(|start| *time >= start)
+                    && window.end.is_none_or(|end| *time <= end);
+                if in_window {
+                    subjects.push(subject.clone());
+                    shas.push((repo_root.clone(), sha.clone()));
+                }
+            }
+        }
+        any_shas = any_shas || !shas.is_empty();
+        per_task_shas.insert(key.clone(), shas);
+        signals.insert(
+            key.clone(),
+            TaskCommitSignals {
+                branch: window.branch.clone(),
+                commit_subjects: subjects,
+                issue_bug_label: false,
+            },
+        );
+    }
+
+    if any_shas {
+        let bug_shas = bug_labeled_commit_shas(conn)?;
+        if !bug_shas.is_empty() {
+            for (key, shas) in &per_task_shas {
+                let flagged = shas.iter().any(|(repo_root, sha)| {
+                    crate::event_identity::repo_key_for_repo_root(Some(repo_root))
+                        .is_some_and(|repo_key| bug_shas.contains(&(repo_key, sha.clone())))
+                });
+                if flagged && let Some(entry) = signals.get_mut(key) {
+                    entry.issue_bug_label = true;
+                }
+            }
+        }
+    }
+
+    Ok(signals)
 }
 
 /// Outcome from deterministic completion evidence and the attempt sequence.
@@ -376,6 +672,7 @@ pub fn refresh_heuristic_labels(conn: &Connection) -> Result<()> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mixes = task_edit_mixes(conn)?;
+    let commit_signals = load_commit_signals(conn)?;
     for (
         provider,
         session_id,
@@ -401,12 +698,18 @@ pub fn refresh_heuristic_labels(conn: &Connection) -> Result<()> {
         let (purpose, subtype) = corrective_purpose(&title);
         insert(conn, "task", &key, "purpose", purpose)?;
         insert(conn, "task", &key, "corrective_subtype", subtype)?;
+        let intent = task_intent(&title, mix, reads);
+        insert(conn, "task", &key, "intent", intent)?;
+        let signals = commit_signals
+            .get(&(provider.clone(), session_id.clone(), task))
+            .cloned()
+            .unwrap_or_default();
         insert(
             conn,
             "task",
             &key,
-            "intent",
-            task_intent(&title, mix, reads),
+            "work_kind",
+            task_work_kind(&title, intent, purpose, subtype, &signals),
         )?;
         insert(
             conn,
@@ -737,6 +1040,160 @@ Reply as a comment.",
         assert_eq!(
             task_outcome("none", 3, 0, 0, None, 400),
             "completed_unverified"
+        );
+    }
+
+    #[test]
+    fn conventional_commit_kind_examples() {
+        assert_eq!(
+            conventional_commit_kind("feat(cost): add token budget"),
+            Some("feature")
+        );
+        assert_eq!(
+            conventional_commit_kind("fix(delivery): handle empty queue"),
+            Some("defect")
+        );
+        assert_eq!(
+            conventional_commit_kind("chore(release): bump version"),
+            Some("chore")
+        );
+        assert_eq!(
+            conventional_commit_kind("ci: enforce rustfmt"),
+            Some("chore")
+        );
+        assert_eq!(
+            conventional_commit_kind("refactor: split analytics.rs into modules"),
+            Some("chore")
+        );
+        assert_eq!(
+            conventional_commit_kind("Revert \"add token budget\""),
+            Some("defect")
+        );
+        // No recognized conventional type: not a false match on a stray colon.
+        assert_eq!(
+            conventional_commit_kind("Note: this also fixes the sync job"),
+            None
+        );
+        assert_eq!(
+            conventional_commit_kind("refresh stale habits snapshot"),
+            None
+        );
+    }
+
+    #[test]
+    fn branch_prefix_kind_examples() {
+        assert_eq!(
+            branch_prefix_kind("feat/cross-device-multi-user-sync"),
+            Some("feature")
+        );
+        assert_eq!(
+            branch_prefix_kind("fix/windows-cursor-path-normalization"),
+            Some("defect")
+        );
+        assert_eq!(branch_prefix_kind("chore/clippy-fmt-sweep"), Some("chore"));
+        assert_eq!(
+            branch_prefix_kind("refactor/simplify-ingest-progress"),
+            Some("chore")
+        );
+        // Ticket-style branches have no recognized prefix.
+        assert_eq!(
+            branch_prefix_kind("PAC-1090-fix-multica-session-fragmentation"),
+            None
+        );
+    }
+
+    #[test]
+    fn work_kind_prefers_conventional_commit_over_everything_else() {
+        let signals = TaskCommitSignals {
+            branch: Some("feat/add-export".into()),
+            commit_subjects: vec!["fix(export): correct csv header order".into()],
+            issue_bug_label: false,
+        };
+        // The commit says fix (defect); the branch says feat (feature). Tier
+        // 1 (commit type) outranks tier 3 (branch prefix).
+        assert_eq!(
+            task_work_kind(
+                "Add CSV export",
+                "feature",
+                "new_capability",
+                "not_applicable",
+                &signals
+            ),
+            "defect"
+        );
+    }
+
+    #[test]
+    fn work_kind_falls_through_to_branch_then_fix_regex_then_labels() {
+        let no_commits = TaskCommitSignals::default();
+        // No commits, no branch match: falls through to the existing
+        // fix-like regex over the first request.
+        assert_eq!(
+            task_work_kind(
+                "Fix the crash on empty Cursor DB",
+                "bug_fix",
+                "corrective",
+                "defect_repair",
+                &no_commits
+            ),
+            "defect"
+        );
+        // Ticket-slug branch with a "fix" substring: no recognized prefix,
+        // but the fix-like regex still matches the branch text.
+        let ticket_branch = TaskCommitSignals {
+            branch: Some("PAC-1090-fix-multica-session-fragmentation".into()),
+            commit_subjects: vec![],
+            issue_bug_label: false,
+        };
+        assert_eq!(
+            task_work_kind(
+                "Join Multica runs by assigned issue",
+                "feature",
+                "new_capability",
+                "not_applicable",
+                &ticket_branch
+            ),
+            "defect"
+        );
+        // No signal at all: falls back to the already-computed intent/purpose.
+        assert_eq!(
+            task_work_kind(
+                "Split VCA and Paceflow into separately published crates",
+                "feature",
+                "new_capability",
+                "not_applicable",
+                &no_commits
+            ),
+            "feature"
+        );
+        assert_eq!(
+            task_work_kind(
+                "Review this PR for correctness",
+                "review",
+                "other",
+                "not_applicable",
+                &no_commits
+            ),
+            "chore"
+        );
+    }
+
+    #[test]
+    fn work_kind_bug_issue_label_outranks_branch_prefix() {
+        let signals = TaskCommitSignals {
+            branch: Some("feat/add-export".into()),
+            commit_subjects: vec!["add csv export button".into()],
+            issue_bug_label: true,
+        };
+        assert_eq!(
+            task_work_kind(
+                "Add CSV export",
+                "feature",
+                "new_capability",
+                "not_applicable",
+                &signals
+            ),
+            "defect"
         );
     }
 

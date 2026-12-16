@@ -209,6 +209,7 @@ struct IndexedWork {
     verified: bool,
     conversations: usize,
     missing: usize,
+    work_kind: String,
 }
 struct Usage {
     id: String,
@@ -481,8 +482,8 @@ fn report_inner(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Res
                 .collect();
             let activity = work::union_minutes(own_intervals);
             day.work_activity_minutes += activity;
-            let goal = goals.entry(w.intent.clone()).or_insert_with(|| Mix {
-                label: w.intent.clone(),
+            let goal = goals.entry(w.work_kind.clone()).or_insert_with(|| Mix {
+                label: w.work_kind.clone(),
                 ..Mix::default()
             });
             goal.work_items += 1;
@@ -943,7 +944,7 @@ fn events(conn: &Connection, sql: &str) -> Result<Vec<(String, Option<i64>, Stri
         .collect::<rusqlite::Result<_>>()?)
 }
 fn load_work(conn: &Connection, scope: &trends::Scope) -> Result<Vec<IndexedWork>> {
-    let mut q=conn.prepare("SELECT w.work_id,w.intent,w.intent_source,w.started_ms,w.completed_ms,w.last_ms,w.state,w.verified,w.conversations,w.missing_usage FROM derived_work_index w WHERE w.observed=1")?;
+    let mut q=conn.prepare("SELECT w.work_id,w.intent,w.intent_source,w.started_ms,w.completed_ms,w.last_ms,w.state,w.verified,w.conversations,w.missing_usage,w.work_kind FROM derived_work_index w WHERE w.observed=1")?;
     let all = q
         .query_map([], |r| {
             Ok(IndexedWork {
@@ -957,6 +958,7 @@ fn load_work(conn: &Connection, scope: &trends::Scope) -> Result<Vec<IndexedWork
                 verified: r.get(7)?,
                 conversations: r.get::<_, i64>(8)? as usize,
                 missing: r.get::<_, i64>(9)? as usize,
+                work_kind: r.get(10)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -5,7 +5,7 @@
 use serde_json::{Map, Value, json};
 
 /// Bump when instructions or criteria change; cached results are keyed by it.
-pub const QUESTION_SET_VERSION: &str = "2026-10-q4-request-1";
+pub const QUESTION_SET_VERSION: &str = "2026-12-q1-work-kind-1";
 pub const SKILL_QUESTION_VERSION: &str = "2026-10-skill-q1";
 
 pub const SKILL_FOLLOW_THROUGH: [(&str, &str); 4] = [
@@ -167,6 +167,22 @@ pub const FEEDBACK: [(&str, &str); 8] = [
     ),
     ("question", "Asks a question about the output."),
     ("other", "Anything else (thanks, small talk, commands)."),
+];
+
+/// Feature/defect/chore split for mix reporting. `rework` is deliberately
+/// absent: a goal is labeled rework from task relations and `rework_kind`
+/// (see insights::relations / explore::rework), never asked of Jev here.
+pub const WORK_KINDS: [(&str, &str); 4] = [
+    ("feature", "Adds new user-visible behavior or capability."),
+    (
+        "defect",
+        "Repairs behavior that was wrong: a bug, regression or failing build.",
+    ),
+    (
+        "chore",
+        "Neither a new capability nor a repair: ops, docs, tests, refactor, research, review or planning.",
+    ),
+    ("unclear", "Cannot tell from the evidence."),
 ];
 
 pub const REWORK_KINDS: [(&str, &str); 7] = [
@@ -387,6 +403,7 @@ pub fn labels_for(question: &str) -> Option<Vec<&'static str>> {
         "outcome" => names(&OUTCOMES),
         "feedback" => names(&FEEDBACK),
         "rework_kind" => names(&REWORK_KINDS),
+        "work_kind" => names(&WORK_KINDS),
         "skill_follow_through" => names(&SKILL_FOLLOW_THROUGH),
         "framing" => vec!["0", "1", "2", "3"],
         "progress" => vec!["0", "1", "2", "3", "4"],
@@ -441,6 +458,13 @@ pub fn task_label_questions(level: crate::classify::state::Level) -> Map<String,
             choice(
                 "What kind of software work is the user pursuing in this task? Judge by the user's goal, not by what the assistant happened to do.",
                 &INTENTS,
+            ),
+        );
+        questions.insert(
+            "work_kind".into(),
+            choice(
+                "Classify this task's work for a feature/defect/chore mix report. Prefer an explicit conventional-commit type (feat:/fix:/chore:/...) or branch-name prefix stated in the evidence; otherwise judge from the goal and outcome.",
+                &WORK_KINDS,
             ),
         );
         questions.insert(

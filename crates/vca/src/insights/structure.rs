@@ -302,7 +302,8 @@ pub fn refresh_session_structure(conn: &Connection) -> Result<()> {
                         cost: priced.as_ref().map(|p| p.cost_usd),
                         model: usage.model.clone(),
                         is_child: !is_root,
-                        estimated: usage.token_source == "estimated_text",
+                        estimated: usage.token_source == "estimated_text"
+                            || usage.token_source == "estimated_text_with_overhead",
                     });
             }
         }

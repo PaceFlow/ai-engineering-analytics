@@ -39,6 +39,7 @@ pub struct Filters {
     pub search: Option<String>,
     pub intent: Option<String>,
     pub outcome: Option<String>,
+    pub work_kind: Option<String>,
     pub min_cost: Option<f64>,
     pub cost_band: Option<CostBand>,
     pub token_band: Option<TokenBand>,
@@ -78,6 +79,9 @@ impl Filters {
         }
         if let Some(outcome) = &self.outcome {
             chips.push(format!("outcome: {outcome}"));
+        }
+        if let Some(work_kind) = &self.work_kind {
+            chips.push(format!("work: {work_kind}"));
         }
         if let Some(band) = self.cost_band {
             chips.push(format!("cost: {}", band.label()));
@@ -196,6 +200,9 @@ pub struct TaskRow {
     pub outcome: Option<String>,
     pub outcome_source: Option<String>,
     pub outcome_band: Option<String>,
+    pub work_kind: Option<String>,
+    pub work_kind_source: Option<String>,
+    pub work_kind_band: Option<String>,
     /// Compressed work stages, e.g. `explore→plan→implement→verify`.
     pub stage_path: Option<String>,
 }
@@ -302,6 +309,9 @@ fn task_where(filters: &Filters) -> Where {
     if let Some(outcome) = &filters.outcome {
         w.push("lo.label = ?", outcome.clone());
     }
+    if let Some(work_kind) = &filters.work_kind {
+        w.push("lw.label = ?", work_kind.clone());
+    }
     if let Some(min) = filters.min_cost {
         w.push("COALESCE(t.cost_total_usd, 0) >= ?", min);
     }
@@ -342,7 +352,7 @@ const TASK_COLUMNS: &str = "
     t.repo_root, t.git_branch, t.tokens_total, t.fresh_tokens, t.cost_total_usd,
     t.cost_to_complete_usd, t.post_completion_cost_usd, t.subagent_cost_usd, t.unpriced_tokens,
     t.estimated_tokens, t.commits, li.label, li.source, li.band, lo.label, lo.source, lo.band,
-    ts.stage_path";
+    lw.label, lw.source, lw.band, ts.stage_path";
 
 const TASK_JOINS: &str = "
     FROM derived_task t
@@ -352,6 +362,9 @@ const TASK_JOINS: &str = "
     LEFT JOIN view_label_effective lo
       ON lo.unit_kind = 'task' AND lo.question_id = 'outcome'
      AND lo.unit_key = t.provider || '|' || t.session_id || '|' || t.task_index
+    LEFT JOIN view_label_effective lw
+      ON lw.unit_kind = 'task' AND lw.question_id = 'work_kind'
+     AND lw.unit_key = t.provider || '|' || t.session_id || '|' || t.task_index
     LEFT JOIN derived_task_stage ts
       ON ts.provider = t.provider AND ts.session_id = t.session_id AND ts.task_index = t.task_index";
 
@@ -400,7 +413,10 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRow> {
         outcome: row.get(38)?,
         outcome_source: row.get(39)?,
         outcome_band: row.get(40)?,
-        stage_path: row.get::<_, Option<String>>(41)?.filter(|p| !p.is_empty()),
+        work_kind: row.get(41)?,
+        work_kind_source: row.get(42)?,
+        work_kind_band: row.get(43)?,
+        stage_path: row.get::<_, Option<String>>(44)?.filter(|p| !p.is_empty()),
     })
 }
 
@@ -2473,6 +2489,9 @@ mod tests {
             outcome: None,
             outcome_source: None,
             outcome_band: None,
+            work_kind: None,
+            work_kind_source: None,
+            work_kind_band: None,
             stage_path: None,
         }
     }

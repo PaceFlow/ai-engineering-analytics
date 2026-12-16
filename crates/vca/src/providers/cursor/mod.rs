@@ -727,13 +727,17 @@ fn cursor_usage_records(graph: &CursorSessionGraph) -> Vec<UsageRecord> {
 
     let mut input_tokens = 0i64;
     let mut output_tokens = 0i64;
+    let mut user_turns = 0i64;
     for bubble in graph.events_for_text_token_estimate() {
         let Some(text) = bubble.text.as_deref() else {
             continue;
         };
         let tokens = estimate_tokens_from_text(text);
         match bubble.role {
-            Some(CursorBubbleRole::User) => input_tokens += tokens,
+            Some(CursorBubbleRole::User) => {
+                input_tokens += tokens;
+                user_turns += 1;
+            }
             Some(CursorBubbleRole::Assistant) => output_tokens += tokens,
             None => {}
         }
@@ -744,9 +748,28 @@ fn cursor_usage_records(graph: &CursorSessionGraph) -> Vec<UsageRecord> {
     let mut usage = UsageRecord::new("estimate");
     usage.ts = graph.started_at.clone();
     usage.model = graph.model_name.clone();
+    usage.token_source = TokenSource::EstimatedText;
+
+    // Cursor's local client no longer writes real per-bubble `tokenCount` for
+    // almost all sessions since ~2026-03 (confirmed against real session
+    // history: 2026 sessions are 99%+ estimate-only vs. ~30% in 2025), so the
+    // plain text-length estimate above is the common case, not a rare
+    // fallback — and it only ever sees visible message text, missing system
+    // prompt/tool/rules/skills/mcp context that dominates real spend. When
+    // the composer's own `promptTokenBreakdown` snapshot is available, add
+    // that fixed overhead back in, once per user turn. This assumes the
+    // overhead was resent on roughly every turn, which is a reasonable but
+    // unverified approximation: the breakdown is only ever captured once, as
+    // a point-in-time snapshot of the composer (never per-bubble), so there
+    // is no local ground truth to confirm it was actually constant turn over
+    // turn — treat this as a materially better estimate, not a measured one.
+    if let Some(overhead_per_turn) = graph.prompt_overhead_tokens.filter(|tokens| *tokens > 0) {
+        input_tokens += overhead_per_turn * user_turns.max(1);
+        usage.token_source = TokenSource::EstimatedTextWithOverhead;
+    }
+
     usage.input_tokens = input_tokens;
     usage.output_tokens = output_tokens;
-    usage.token_source = TokenSource::EstimatedText;
     vec![usage]
 }
 
@@ -857,6 +880,224 @@ mod tests {
         assert_eq!(estimate_tokens_from_text("12345678"), 2);
         assert_eq!(estimate_tokens_from_text("1234567890"), 3);
         assert_eq!(estimate_tokens_from_text(""), 0);
+    }
+
+    /// Queries the one usage row a test session should have produced.
+    fn usage_row(analytics: &Connection, session_id: &str) -> (i64, i64, i64, String) {
+        analytics
+            .query_row(
+                "SELECT input_tokens, output_tokens, total_tokens, token_source
+                 FROM fact_session_usage
+                 WHERE provider='cursor' AND session_id=?1",
+                params![session_id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .expect("usage row should exist")
+    }
+
+    #[test]
+    fn text_estimate_adds_prompt_overhead_once_per_user_turn_when_breakdown_present() {
+        // Two user turns, no real per-bubble tokenCount anywhere — the common
+        // case since Cursor stopped writing real tokenCount locally for
+        // almost all sessions around 2026-03. `promptTokenBreakdown` sums to
+        // 150 non-conversation tokens (100 system_prompt + 50 tools; the
+        // 99,999-token `conversation` category must NOT be added — it's the
+        // live message history, already covered by summing bubble text).
+        let source = create_cursor_db(&[
+            (
+                "composerData:c_overhead".to_string(),
+                json!({
+                    "composerId": "c_overhead",
+                    "promptTokenBreakdown": {
+                        "categories": [
+                            {"id": "system_prompt", "label": "System prompt", "estimatedTokens": 100},
+                            {"id": "tools", "label": "Tools", "estimatedTokens": 50},
+                            {"id": "conversation", "label": "Conversation", "estimatedTokens": 99999}
+                        ]
+                    }
+                })
+                .to_string(),
+            ),
+            (
+                "bubbleId:c_overhead:u1".to_string(),
+                json!({"type": 1, "text": "12345678"}).to_string(), // 8 chars -> 2 tokens
+            ),
+            (
+                "bubbleId:c_overhead:a1".to_string(),
+                json!({"type": 2, "text": "1234567890123456"}).to_string(), // 16 chars -> 4 tokens
+            ),
+            (
+                "bubbleId:c_overhead:u2".to_string(),
+                json!({"type": 1, "text": "12345678"}).to_string(), // 8 chars -> 2 tokens
+            ),
+            (
+                "bubbleId:c_overhead:a2".to_string(),
+                json!({"type": 2, "text": "12345678"}).to_string(), // 8 chars -> 2 tokens
+            ),
+        ]);
+
+        let analytics = Connection::open_in_memory().expect("analytics db should open");
+        init_app_schema(&analytics).expect("analytics schema should initialize");
+
+        let rows = vec![(
+            "composerData:c_overhead".to_string(),
+            json!({
+                "composerId": "c_overhead",
+                "promptTokenBreakdown": {
+                    "categories": [
+                        {"id": "system_prompt", "label": "System prompt", "estimatedTokens": 100},
+                        {"id": "tools", "label": "Tools", "estimatedTokens": 50},
+                        {"id": "conversation", "label": "Conversation", "estimatedTokens": 99999}
+                    ]
+                }
+            })
+            .to_string(),
+        )];
+
+        let source_conn = Connection::open(source.path()).expect("cursor temp db should reopen");
+        ingest_planned_sessions_from_source(
+            &analytics,
+            &source_conn,
+            source.path().to_string_lossy().as_ref(),
+            &rows,
+            &HashMap::new(),
+            false,
+            None,
+        )
+        .expect("overhead-aware estimate session should ingest");
+
+        // Text estimate alone: input (user) = 2 + 2 = 4, output (assistant) = 4 + 2 = 6.
+        // Overhead: (100 + 50) * 2 user turns = 300, added to input.
+        // Expected: input = 4 + 300 = 304, output = 6, total = 310.
+        let (input_tokens, output_tokens, total_tokens, token_source) =
+            usage_row(&analytics, "c_overhead");
+        assert_eq!(input_tokens, 304);
+        assert_eq!(output_tokens, 6);
+        assert_eq!(total_tokens, 310);
+        assert_eq!(token_source, "estimated_text_with_overhead");
+    }
+
+    #[test]
+    fn text_estimate_is_unchanged_when_no_prompt_breakdown_is_present() {
+        // No `promptTokenBreakdown` field at all (the pre-fix shape, and still
+        // the shape of most historical sessions) — must fall back to exactly
+        // the old bare text estimate, no regression.
+        let source = create_cursor_db(&[
+            (
+                "composerData:c_no_breakdown".to_string(),
+                json!({"composerId": "c_no_breakdown"}).to_string(),
+            ),
+            (
+                "bubbleId:c_no_breakdown:u1".to_string(),
+                json!({"type": 1, "text": "12345678"}).to_string(), // 8 chars -> 2 tokens
+            ),
+            (
+                "bubbleId:c_no_breakdown:a1".to_string(),
+                json!({"type": 2, "text": "1234567890123456"}).to_string(), // 16 chars -> 4 tokens
+            ),
+        ]);
+
+        let analytics = Connection::open_in_memory().expect("analytics db should open");
+        init_app_schema(&analytics).expect("analytics schema should initialize");
+
+        let rows = vec![(
+            "composerData:c_no_breakdown".to_string(),
+            json!({"composerId": "c_no_breakdown"}).to_string(),
+        )];
+
+        let source_conn = Connection::open(source.path()).expect("cursor temp db should reopen");
+        ingest_planned_sessions_from_source(
+            &analytics,
+            &source_conn,
+            source.path().to_string_lossy().as_ref(),
+            &rows,
+            &HashMap::new(),
+            false,
+            None,
+        )
+        .expect("plain text-estimate session should ingest");
+
+        let (input_tokens, output_tokens, total_tokens, token_source) =
+            usage_row(&analytics, "c_no_breakdown");
+        assert_eq!(input_tokens, 2);
+        assert_eq!(output_tokens, 4);
+        assert_eq!(total_tokens, 6);
+        assert_eq!(token_source, "estimated_text");
+    }
+
+    #[test]
+    fn real_reported_token_count_is_unaffected_by_prompt_breakdown() {
+        // A real per-bubble `tokenCount` takes priority over any estimate,
+        // overhead-aware or not, even when `promptTokenBreakdown` is also
+        // present on the same composer.
+        let source = create_cursor_db(&[
+            (
+                "composerData:c_measured".to_string(),
+                json!({
+                    "composerId": "c_measured",
+                    "promptTokenBreakdown": {
+                        "categories": [
+                            {"id": "system_prompt", "label": "System prompt", "estimatedTokens": 100}
+                        ]
+                    }
+                })
+                .to_string(),
+            ),
+            (
+                "bubbleId:c_measured:u1".to_string(),
+                json!({"type": 1, "text": "hi"}).to_string(),
+            ),
+            (
+                "bubbleId:c_measured:a1".to_string(),
+                json!({
+                    "type": 2,
+                    "text": "hello back",
+                    "tokenCount": {"inputTokens": 1234, "outputTokens": 567}
+                })
+                .to_string(),
+            ),
+        ]);
+
+        let analytics = Connection::open_in_memory().expect("analytics db should open");
+        init_app_schema(&analytics).expect("analytics schema should initialize");
+
+        let rows = vec![(
+            "composerData:c_measured".to_string(),
+            json!({
+                "composerId": "c_measured",
+                "promptTokenBreakdown": {
+                    "categories": [
+                        {"id": "system_prompt", "label": "System prompt", "estimatedTokens": 100}
+                    ]
+                }
+            })
+            .to_string(),
+        )];
+
+        let source_conn = Connection::open(source.path()).expect("cursor temp db should reopen");
+        ingest_planned_sessions_from_source(
+            &analytics,
+            &source_conn,
+            source.path().to_string_lossy().as_ref(),
+            &rows,
+            &HashMap::new(),
+            false,
+            None,
+        )
+        .expect("measured-usage session should ingest");
+
+        let (input_tokens, output_tokens, _total_tokens, token_source) =
+            usage_row(&analytics, "c_measured");
+        assert_eq!(input_tokens, 1234);
+        assert_eq!(output_tokens, 567);
+        assert_eq!(token_source, "reported");
     }
 
     fn create_cursor_db(rows: &[(String, String)]) -> NamedTempFile {

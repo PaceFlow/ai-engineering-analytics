@@ -214,17 +214,20 @@ fn lower_bug_share_exposes_unchanged_absolute_bug_work() -> Result<()> {
     o.baseline_to = Some("2026-10-01".into());
     let r = trends::report_at(&c, &o, at())?;
     let comparison = r.comparison.unwrap();
+    // goal_mix is keyed by work_kind, not intent: these fixture titles
+    // ("bug-before" etc.) contain "bug", so the heuristic's own work_kind
+    // computation independently lands on "defect" for them.
     let before = comparison
         .before
         .goal_mix
         .iter()
-        .find(|m| m.label == "bug_fix")
+        .find(|m| m.label == "defect")
         .unwrap();
     let after = comparison
         .after
         .goal_mix
         .iter()
-        .find(|m| m.label == "bug_fix")
+        .find(|m| m.label == "defect")
         .unwrap();
     assert_eq!(before.native_tokens, after.native_tokens);
     assert_eq!(before.token_share, Some(0.5));
@@ -298,6 +301,52 @@ fn missing_and_estimated_usage_do_not_become_native_zero() -> Result<()> {
     o.scope.include_estimated = true;
     let r = trends::report_at(&c, &o, at())?;
     assert_eq!(r.periods[0].tokens_per_completed.median, Some(250.0));
+    Ok(())
+}
+#[test]
+fn total_tokens_and_cost_sum_across_mixed_native_usage() -> Result<()> {
+    let c = db()?;
+    session(
+        &c,
+        "native_part",
+        "2026-10-01T10:00:00Z",
+        "2026-10-01T10:10:00Z",
+        100,
+    )?;
+    session(
+        &c,
+        "estimated_part",
+        "2026-10-01T10:20:00Z",
+        "2026-10-01T10:30:00Z",
+        250,
+    )?;
+    c.execute(
+        "UPDATE fact_session_usage SET token_source=?1 WHERE session_id='estimated_part'",
+        [TokenSource::EstimatedText.as_str()],
+    )?;
+    refresh(&c)?;
+    let a = work::resolve_member(&c, "codex:native_part#0")?;
+    let b = work::resolve_member(&c, "codex:estimated_part#0")?;
+    work::insert_relation(
+        &c,
+        &a,
+        &b,
+        "continuation",
+        "accepted",
+        "manual",
+        "same goal",
+        Some(1.0),
+    )?;
+    refresh(&c)?;
+    let rows = work::items(&c)?;
+    assert_eq!(rows.len(), 1);
+    // native_tokens() is strict (every usage event must be native); this
+    // goal has one estimated event, so it reports unknown rather than a
+    // partial number.
+    assert_eq!(rows[0].native_tokens(), None);
+    // total_tokens() sums regardless of native/estimated status.
+    assert_eq!(rows[0].total_tokens(), 350);
+    assert!(rows[0].api_equivalent_cost_total().is_some());
     Ok(())
 }
 #[test]
@@ -412,33 +461,45 @@ fn milestone_excludes_spanning_lifecycle_but_keeps_spend() -> Result<()> {
     assert!(after.provisional);
     Ok(())
 }
+fn file_mtime_rfc3339(path: &std::path::Path) -> Result<String> {
+    let modified = std::fs::metadata(path)?.modified()?;
+    Ok(chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339())
+}
 #[test]
-fn setup_scans_never_invent_install_time_or_historical_version() -> Result<()> {
+fn setup_scans_date_by_file_mtime_but_never_invent_historical_version() -> Result<()> {
     let c = db()?;
     let dir = tempfile::tempdir()?;
     let skill = dir.path().join("review");
     std::fs::create_dir(&skill)?;
-    std::fs::write(skill.join("SKILL.md"), "Review carefully")?;
+    let skill_md = skill.join("SKILL.md");
+    std::fs::write(&skill_md, "Review carefully")?;
+    let created_at = file_mtime_rfc3339(&skill_md)?;
     setup::capture(&c, Some("/nonexistent"), &[dir.path().to_path_buf()])?;
     let first = setup::observations(&c, Some("/nonexistent"))?;
     let row = first
         .iter()
         .find(|o| o.identity.ends_with("review/SKILL.md"))
         .unwrap();
-    assert!(row.effective_at.is_none());
+    assert_eq!(row.effective_at.as_deref(), Some(created_at.as_str()));
     assert_eq!(row.state, "first_observed");
     assert!(row.fingerprint.is_some());
-    std::fs::write(skill.join("SKILL.md"), "Review changes carefully")?;
+    std::fs::write(&skill_md, "Review changes carefully")?;
+    let changed_at = file_mtime_rfc3339(&skill_md)?;
     setup::capture(&c, Some("/nonexistent"), &[dir.path().to_path_buf()])?;
-    std::fs::remove_file(skill.join("SKILL.md"))?;
+    std::fs::remove_file(&skill_md)?;
     setup::capture(&c, Some("/nonexistent"), &[dir.path().to_path_buf()])?;
     let rows: Vec<_> = setup::observations(&c, Some("/nonexistent"))?
         .into_iter()
         .filter(|o| o.identity.ends_with("review/SKILL.md"))
         .collect();
     assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1].state, "changed");
+    assert_eq!(rows[1].effective_at.as_deref(), Some(changed_at.as_str()));
     assert_eq!(rows[2].state, "removed");
     assert!(rows[2].previous_observed_at.is_some());
+    // A deleted file has no mtime to read, so removal is left undated rather
+    // than invented.
+    assert!(rows[2].effective_at.is_none());
     Ok(())
 }
 #[test]
@@ -905,5 +966,243 @@ fn automatic_links_never_merge_different_issues_or_autopilot_runs() -> Result<()
     // A manual link is the person's decision and is applied.
     link("day1", "day2", "manual")?;
     assert_eq!(work::items(&c)?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn config_changes_are_dated_by_the_real_commit_time() -> Result<()> {
+    let c = db()?;
+    c.execute(
+        "INSERT INTO fact_commit (repo_root, commit_sha, commit_time, subject)
+         VALUES ('/project', 'c1', '2026-11-20T09:00:00Z', 'add a code-review skill')",
+        [],
+    )?;
+    c.execute(
+        "INSERT INTO fact_commit_file_change (repo_root, commit_sha, rel_path, change_type)
+         VALUES ('/project', 'c1', '.claude/skills/review/SKILL.md', 'add')",
+        [],
+    )?;
+    c.execute(
+        "INSERT INTO fact_commit_file_change (repo_root, commit_sha, rel_path, change_type)
+         VALUES ('/project', 'c1', 'src/lib.rs', 'modify')",
+        [],
+    )?;
+    // `capture()` also scans this machine's real home-directory skills
+    // unconditionally, so assert on the specific identity rather than the
+    // total count (same workaround `setup_scans_never_invent_install_time_or_historical_version` uses).
+    setup::capture(&c, None, &[])?;
+    let rows = setup::observations(&c, None)?;
+    let row = rows
+        .iter()
+        .find(|o| o.identity == ".claude/skills/review/SKILL.md")
+        .expect("git-sourced observation");
+    assert_eq!(row.source, "git");
+    assert_eq!(row.kind, "skill");
+    assert_eq!(row.state, "first_observed");
+    assert_eq!(row.effective_at.as_deref(), Some("2026-11-20T09:00:00Z"));
+    assert!(row.detail.contains("add a code-review skill"));
+    assert!(
+        !rows.iter().any(|o| o.identity == "src/lib.rs"),
+        "a non-config file change must not produce an observation"
+    );
+    // Re-running is a no-op: no duplicate observation for the same commit+path.
+    setup::capture(&c, None, &[])?;
+    let rows = setup::observations(&c, None)?;
+    assert_eq!(
+        rows.iter()
+            .filter(|o| o.identity == ".claude/skills/review/SKILL.md")
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+fn change(conn: &Connection, session: &str, ts: &str, side: &str, hashes: &[&str]) -> Result<()> {
+    conn.execute(
+        "INSERT INTO fact_session_code_change(provider, session_id, change_ts, repo_root, rel_path, source_kind)
+         VALUES ('codex', ?1, ?2, '/project', 'src/a.rs', 'tool_write')",
+        params![session, ts],
+    )?;
+    let id = conn.last_insert_rowid();
+    for hash in hashes {
+        conn.execute(
+            "INSERT INTO fact_session_code_change_line_hashes(code_change_id, side, line_hash, count)
+             VALUES (?1, ?2, ?3, 1)",
+            params![id, side, hash],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn goal_reworking_earlier_ai_lines_is_labeled_rework_over_its_own_work_kind() -> Result<()> {
+    let c = db()?;
+    // No shared git_branch: `session()` sets the same branch on every call,
+    // which would make these two sessions one same_branch_followup root and
+    // mask the touches_earlier_ai_lines relation this test is about.
+    for (id, start, end) in [
+        (
+            "earlier_fix",
+            "2026-10-01T10:00:00Z",
+            "2026-10-01T11:00:00Z",
+        ),
+        ("later_fix", "2026-10-03T10:00:00Z", "2026-10-03T11:00:00Z"),
+    ] {
+        let mut record = SessionRecord::new("codex", id);
+        record.started_at = Some(start.into());
+        record.ended_at = Some(end.into());
+        record.messages = vec![
+            MessageRecord {
+                key: format!("{id}-request"),
+                ts: Some(start.into()),
+                role: "user".into(),
+                text: format!("Implement {id}"),
+                is_compaction_summary: false,
+            },
+            MessageRecord {
+                key: format!("{id}-answer"),
+                ts: Some(end.into()),
+                role: "assistant".into(),
+                text: "The requested behavior is implemented".into(),
+                is_compaction_summary: false,
+            },
+        ];
+        store_session_record(&c, &record)?;
+        c.execute(
+            "UPDATE metadata_sessions SET repository_id=1 WHERE session_id=?1",
+            [id],
+        )?;
+    }
+    change(
+        &c,
+        "earlier_fix",
+        "2026-10-01T10:05:00Z",
+        "+",
+        &["h1", "h2", "h3", "h4"],
+    )?;
+    change(
+        &c,
+        "later_fix",
+        "2026-10-03T10:05:00Z",
+        "-",
+        &["h1", "h2", "h3", "zz"],
+    )?;
+    refresh(&c)?;
+    let (kind,): (String,) = c.query_row(
+        "SELECT relation_kind FROM derived_task_relation
+         WHERE from_session = 'earlier_fix' AND to_session = 'later_fix'",
+        [],
+        |row| Ok((row.get(0)?,)),
+    )?;
+    assert_eq!(kind, "touches_earlier_ai_lines");
+
+    // Join both tasks into one goal, same as a continuation would.
+    let a = work::resolve_member(&c, "codex:earlier_fix#0")?;
+    let b = work::resolve_member(&c, "codex:later_fix#0")?;
+    work::insert_relation(
+        &c,
+        &a,
+        &b,
+        "continuation",
+        "accepted",
+        "manual",
+        "same goal",
+        Some(1.0),
+    )?;
+
+    // The later task's own work_kind says feature; the relation says it is
+    // a defect correction of earlier AI lines. The goal must prefer rework.
+    c.execute(
+        "INSERT OR REPLACE INTO classification_override(unit_kind,unit_key,question_id,label)
+         VALUES('task','codex|later_fix|0','work_kind','feature')",
+        [],
+    )?;
+    let relation_key = crate::insights::relations::relation_unit_key(
+        &("codex".into(), "earlier_fix".into(), 0),
+        &("codex".into(), "later_fix".into(), 0),
+    );
+    c.execute(
+        "INSERT OR REPLACE INTO classification_override(unit_kind,unit_key,question_id,label)
+         VALUES('relation',?1,'rework_kind','defect_correction')",
+        [relation_key],
+    )?;
+    refresh(&c)?;
+
+    let rows = work::items(&c)?;
+    let goal = rows
+        .iter()
+        .find(|w| w.conversations == 2)
+        .expect("earlier_fix and later_fix joined into one goal");
+    assert_eq!(goal.work_kind, "rework");
+    assert_eq!(goal.work_kind_source, "relation");
+    Ok(())
+}
+#[test]
+fn summarize_totals_and_work_kind_counts_across_goals() -> Result<()> {
+    let c = db()?;
+    session(
+        &c,
+        "feat_one",
+        "2026-10-01T10:00:00Z",
+        "2026-10-01T10:10:00Z",
+        100,
+    )?;
+    session(
+        &c,
+        "fix_one",
+        "2026-10-02T10:00:00Z",
+        "2026-10-02T10:20:00Z",
+        200,
+    )?;
+    finish(&c, "feat_one", "feature_request")?;
+    finish(&c, "fix_one", "bug_fix")?;
+    c.execute(
+        "INSERT OR REPLACE INTO classification_override(unit_kind,unit_key,question_id,label)
+         VALUES('task','codex|feat_one|0','work_kind','feature')",
+        [],
+    )?;
+    c.execute(
+        "INSERT OR REPLACE INTO classification_override(unit_kind,unit_key,question_id,label)
+         VALUES('task','codex|fix_one|0','work_kind','defect')",
+        [],
+    )?;
+    refresh(&c)?;
+
+    let rows = work::items(&c)?;
+    assert_eq!(rows.len(), 2);
+    let summary = work::summarize(&rows);
+    assert_eq!(summary.count, 2);
+    assert_eq!(summary.total_tokens, 300);
+    assert!(summary.total_cost_usd.is_some());
+    assert_eq!(summary.verified, 2);
+    assert_eq!(summary.by_work_kind.get("feature"), Some(&1));
+    assert_eq!(summary.by_work_kind.get("defect"), Some(&1));
+    Ok(())
+}
+#[test]
+fn work_item_json_includes_computed_cost_and_time_fields() -> Result<()> {
+    let c = db()?;
+    session(
+        &c,
+        "solo",
+        "2026-10-01T10:00:00Z",
+        "2026-10-01T10:15:00Z",
+        150,
+    )?;
+    finish(&c, "solo", "feature_request")?;
+
+    let rows = work::items(&c)?;
+    let w = &rows[0];
+    let json = serde_json::to_value(work::WorkItemJson::from(w))?;
+    assert_eq!(json["total_tokens"], serde_json::json!(w.total_tokens()));
+    assert_eq!(json["cycle_minutes"], serde_json::json!(w.cycle_minutes()));
+    assert_eq!(
+        json["active_minutes"],
+        serde_json::json!(w.active_minutes())
+    );
+    assert!(json["cost_usd"].is_number());
+    // The flattened `WorkItem` fields are still present alongside the computed ones.
+    assert_eq!(json["id"], serde_json::json!(w.id));
+    assert_eq!(json["work_kind"], serde_json::json!("feature"));
     Ok(())
 }

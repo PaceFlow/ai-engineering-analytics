@@ -961,8 +961,8 @@ fn summarize(
             .iter()
             .filter(|m| m.task.segmentation_source == "whole_session")
             .count();
-        let g = goals.entry(w.intent.clone()).or_insert_with(|| Mix {
-            label: w.intent.clone(),
+        let g = goals.entry(w.work_kind.clone()).or_insert_with(|| Mix {
+            label: w.work_kind.clone(),
             ..Mix::default()
         });
         g.work_ids.push(w.id.clone());

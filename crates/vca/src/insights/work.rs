@@ -109,6 +109,10 @@ pub struct WorkItem {
     pub title: String,
     pub intent: String,
     pub intent_source: String,
+    /// feature | defect | chore | rework | unclear. `rework` always comes
+    /// from task relations (source "relation"), never from the classifier.
+    pub work_kind: String,
+    pub work_kind_source: String,
     pub started_at: Option<i64>,
     pub last_activity_at: Option<i64>,
     pub completed_at: Option<i64>,
@@ -162,6 +166,76 @@ impl WorkItem {
             && self.usage.iter().all(|u| u.native && u.available))
         .then(|| self.usage.iter().map(|u| u.tokens.total).sum())
     }
+    /// Total tokens across every usage event, counting whatever each one
+    /// reports (native or estimated) rather than requiring every event to
+    /// be native like `native_tokens()` does.
+    pub fn total_tokens(&self) -> i64 {
+        self.usage.iter().map(|u| u.tokens.total).sum()
+    }
+    /// API list-price-equivalent cost, summed across usage events that
+    /// report one. `None` only when none of them do.
+    pub fn api_equivalent_cost_total(&self) -> Option<f64> {
+        let mut total: Option<f64> = None;
+        for cost in self.usage.iter().filter_map(|u| u.api_equivalent_cost) {
+            total = Some(total.unwrap_or(0.0) + cost);
+        }
+        total
+    }
+}
+/// `WorkItem` plus its computed cost/time fields, for JSON output only.
+/// `WorkItem`'s own `#[derive(Serialize)]` never includes method results, so
+/// without this wrapper `--json` silently drops the numbers the text reports
+/// show (cost, tokens, cycle/active minutes) and a consumer would have to
+/// re-derive them from the raw `usage`/`activity` arrays.
+#[derive(Serialize)]
+pub struct WorkItemJson<'a> {
+    #[serde(flatten)]
+    pub item: &'a WorkItem,
+    pub cost_usd: Option<f64>,
+    pub total_tokens: i64,
+    pub native_tokens: Option<i64>,
+    pub cycle_minutes: Option<f64>,
+    pub active_minutes: f64,
+}
+impl<'a> From<&'a WorkItem> for WorkItemJson<'a> {
+    fn from(item: &'a WorkItem) -> Self {
+        WorkItemJson {
+            item,
+            cost_usd: item.api_equivalent_cost_total(),
+            total_tokens: item.total_tokens(),
+            native_tokens: item.native_tokens(),
+            cycle_minutes: item.cycle_minutes(),
+            active_minutes: item.active_minutes(),
+        }
+    }
+}
+/// Roll-up totals across a set of goals, for `vca work list`'s summary line.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct WorkSummary {
+    pub count: usize,
+    pub total_cost_usd: Option<f64>,
+    pub total_tokens: i64,
+    pub total_active_minutes: f64,
+    pub verified: usize,
+    pub by_work_kind: BTreeMap<String, usize>,
+}
+pub fn summarize(rows: &[WorkItem]) -> WorkSummary {
+    let mut out = WorkSummary {
+        count: rows.len(),
+        ..WorkSummary::default()
+    };
+    for w in rows {
+        if let Some(cost) = w.api_equivalent_cost_total() {
+            out.total_cost_usd = Some(out.total_cost_usd.unwrap_or(0.0) + cost);
+        }
+        out.total_tokens += w.total_tokens();
+        out.total_active_minutes += w.active_minutes();
+        if w.verified {
+            out.verified += 1;
+        }
+        *out.by_work_kind.entry(w.work_kind.clone()).or_insert(0) += 1;
+    }
+    out
 }
 
 pub fn union_minutes(mut intervals: Vec<(i64, i64)>) -> f64 {
@@ -690,6 +764,27 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
     for (id, member) in members {
         grouped.entry(groups[&id].clone()).or_default().push(member);
     }
+    // touches_earlier_ai_lines/same_branch_followup task-pair relations and
+    // their rework_kind labels (explore::rework) — distinct from the
+    // continuation/reopens work_relation rows used for goal membership above.
+    // A goal whose work merely reworks earlier AI-authored code is "rework",
+    // overriding whatever feature/defect/chore the task-level classifier said.
+    let reworked_tasks: BTreeSet<(String, String, i64)> =
+        crate::explore::rework::relations(conn, &Filters::default())?
+            .into_iter()
+            .filter(|r| {
+                matches!(
+                    r.relation_kind.as_str(),
+                    "touches_earlier_ai_lines" | "same_branch_followup"
+                )
+            })
+            .filter(|r| {
+                r.rework_kind
+                    .as_deref()
+                    .is_some_and(|kind| kind != "unclear")
+            })
+            .map(|r| r.to)
+            .collect();
     let mut result = Vec::new();
     for (id, mut members) in grouped {
         members.sort_by(|a, b| {
@@ -705,6 +800,25 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
             .iter()
             .find(|m| !crate::classify::request::normalize(&m.task.title).goal_unavailable())
             .unwrap_or(first);
+        let is_rework = members.iter().any(|m| {
+            reworked_tasks.contains(&(
+                m.task.provider.clone(),
+                m.task.session_id.clone(),
+                m.task.task_index,
+            ))
+        });
+        let (work_kind, work_kind_source) = if is_rework {
+            ("rework".to_string(), "relation".to_string())
+        } else {
+            (
+                stated.task.work_kind.clone().unwrap_or("unclear".into()),
+                stated
+                    .task
+                    .work_kind_source
+                    .clone()
+                    .unwrap_or("missing".into()),
+            )
+        };
         let mut work = WorkItem {
             id,
             title: stated.task.title.clone(),
@@ -714,6 +828,8 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
                 .intent_source
                 .clone()
                 .unwrap_or("missing".into()),
+            work_kind,
+            work_kind_source,
             started_at: first.task.started_at.as_deref().and_then(parse_ts),
             last_activity_at: None,
             completed_at: None,

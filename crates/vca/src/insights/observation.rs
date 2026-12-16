@@ -267,7 +267,7 @@ pub fn publish(conn: &Connection) -> Result<()> {
         "DELETE FROM published_work_lifecycle; DELETE FROM published_work_conversation;",
     )?;
     let mut index = conn.prepare_cached(
-        "INSERT INTO derived_work_index VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+        "INSERT INTO derived_work_index VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
     )?;
     let mut member =
         conn.prepare_cached("INSERT INTO derived_work_index_member VALUES(?1,?2,?3,?4,?5,?6)")?;
@@ -329,7 +329,9 @@ pub fn publish(conn: &Connection) -> Result<()> {
             w.validation_failures,
             w.observed_activity,
             w.members_missing_usage as i64,
-            {let first=&w.members[0];let (purpose,subtype,source)=super::investigation::purpose(conn,&first.task.provider,&first.task.session_id,first.task.task_index)?;let history:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM audit_work_event a JOIN derived_work_member m ON m.identity_id=a.subject_key WHERE a.subject_kind='task' AND a.source IN ('manual','import') AND m.identity_id IN (SELECT value FROM json_each(?1)))",[serde_json::to_string(&w.members.iter().map(|m|&m.id).collect::<Vec<_>>())?],|r|r.get(0))?;serde_json::json!({"purpose":purpose,"subtype":subtype,"source":source,"history":history}).to_string()}
+            {let first=&w.members[0];let (purpose,subtype,source)=super::investigation::purpose(conn,&first.task.provider,&first.task.session_id,first.task.task_index)?;let history:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM audit_work_event a JOIN derived_work_member m ON m.identity_id=a.subject_key WHERE a.subject_kind='task' AND a.source IN ('manual','import') AND m.identity_id IN (SELECT value FROM json_each(?1)))",[serde_json::to_string(&w.members.iter().map(|m|&m.id).collect::<Vec<_>>())?],|r|r.get(0))?;serde_json::json!({"purpose":purpose,"subtype":subtype,"source":source,"history":history}).to_string()},
+            w.work_kind,
+            w.work_kind_source,
         ])?;
         for m in w.members {
             let repo = m

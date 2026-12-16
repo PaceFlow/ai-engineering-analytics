@@ -28,6 +28,14 @@ pub(crate) struct CursorSessionGraph {
     pub files_changed_count: Option<i64>,
     pub total_lines_added: Option<i64>,
     pub total_lines_removed: Option<i64>,
+    /// Sum of `promptTokenBreakdown.categories[].estimatedTokens`, excluding
+    /// the `conversation` category (that's live message text, already summed
+    /// separately from bubble/message content — including it here would
+    /// double-count it as overhead). Represents the composer's fixed/resent
+    /// context (system prompt, tools, rules, skills, mcp, subagents,
+    /// compacted history) at the single point in time Cursor last captured
+    /// it; `None` when the field is absent, empty, or sums to zero.
+    pub prompt_overhead_tokens: Option<i64>,
     pub conversation_messages: Vec<CursorBubbleEvent>,
     pub bubble_events: Vec<CursorBubbleEvent>,
     pub tool_calls: Vec<CursorToolCall>,
@@ -253,6 +261,46 @@ struct ComposerData {
     all_attached_file_code_chunks_uris: Vec<String>,
     #[serde(default)]
     original_file_states: HashMap<String, JsonValue>,
+    #[serde(default)]
+    prompt_token_breakdown: Option<PromptTokenBreakdownSlim>,
+}
+
+/// The composer's point-in-time context-window usage, surfaced in-app as the
+/// "context usage" breakdown. Only ever stored once at the composer level
+/// (verified empirically: real `bubbleId:*` rows never carry this field), so
+/// it is a snapshot, not a per-call record.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptTokenBreakdownSlim {
+    #[serde(default)]
+    categories: Vec<PromptTokenCategorySlim>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptTokenCategorySlim {
+    id: Option<String>,
+    estimated_tokens: Option<i64>,
+}
+
+/// Sum of the breakdown's non-conversation categories (system prompt, tools,
+/// rules, skills, mcp, subagents, summarized/compacted history) — the fixed
+/// overhead that gets resent alongside the visible conversation on every
+/// turn. Excludes the `conversation` category itself, since that is the live
+/// message history already covered by summing bubble/message text
+/// separately. Returns `None` when the field is absent, empty, or nets to
+/// zero, so callers can tell "no data" apart from "measured zero overhead".
+fn prompt_overhead_tokens(breakdown: Option<&PromptTokenBreakdownSlim>) -> Option<i64> {
+    let categories = &breakdown?.categories;
+    if categories.is_empty() {
+        return None;
+    }
+    let sum: i64 = categories
+        .iter()
+        .filter(|category| category.id.as_deref() != Some("conversation"))
+        .map(|category| category.estimated_tokens.unwrap_or(0))
+        .sum();
+    (sum > 0).then_some(sum)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -638,6 +686,7 @@ pub(crate) fn build_seed_graph(
         files_changed_count: data.files_changed_count,
         total_lines_added: data.total_lines_added,
         total_lines_removed: data.total_lines_removed,
+        prompt_overhead_tokens: prompt_overhead_tokens(data.prompt_token_breakdown.as_ref()),
         conversation_messages,
         bubble_events: Vec::new(),
         tool_calls: Vec::new(),
@@ -2061,6 +2110,7 @@ mod tests {
             files_changed_count: Some(1),
             total_lines_added: Some(1),
             total_lines_removed: Some(1),
+            prompt_overhead_tokens: None,
             conversation_messages: Vec::new(),
             bubble_events: Vec::new(),
             tool_calls: vec![CursorToolCall {
@@ -2117,6 +2167,7 @@ mod tests {
             files_changed_count: Some(1),
             total_lines_added: Some(1),
             total_lines_removed: Some(1),
+            prompt_overhead_tokens: None,
             conversation_messages: Vec::new(),
             bubble_events: Vec::new(),
             tool_calls: vec![CursorToolCall {
@@ -2178,6 +2229,7 @@ mod tests {
             files_changed_count: Some(1),
             total_lines_added: Some(2),
             total_lines_removed: Some(0),
+            prompt_overhead_tokens: None,
             conversation_messages: Vec::new(),
             bubble_events: Vec::new(),
             tool_calls: vec![CursorToolCall {

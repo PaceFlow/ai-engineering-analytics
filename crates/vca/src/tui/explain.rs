@@ -100,6 +100,11 @@ pub fn explain(app: &App) -> Option<(String, Vec<String>)> {
                 row.outcome_source.as_deref().unwrap_or("unclassified")
             ));
             lines.push(format!(
+                "Work kind {} ({})",
+                row.work_kind.as_deref().unwrap_or("◌"),
+                row.work_kind_source.as_deref().unwrap_or("unclassified")
+            ));
+            lines.push(format!(
                 "Segmentation: {} · completion: {}",
                 row.segmentation_source, row.completion_source
             ));
