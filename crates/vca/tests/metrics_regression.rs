@@ -55,6 +55,11 @@ struct LifecycleSummarySnapshot {
 
 impl TestEnv {
     fn new_live_fixture() -> anyhow::Result<Self> {
+        // Stage labels treat edits under macOS's /var/folders temp root as
+        // scratch work, so keep the fixture repo out of it on every OS.
+        #[cfg(target_os = "macos")]
+        let tempdir = TempDir::new_in("/tmp")?;
+        #[cfg(not(target_os = "macos"))]
         let tempdir = TempDir::new()?;
         let home = padded_home(tempdir.path())?;
         let work_dir = home.join("work");
