@@ -1,4 +1,4 @@
-use super::{setup, trends, work};
+use super::{daily, setup, trends, work};
 use crate::db::{
     init_app_schema,
     session_store::{
@@ -233,6 +233,41 @@ fn lower_bug_share_exposes_unchanged_absolute_bug_work() -> Result<()> {
     assert_eq!(before.token_share, Some(0.5));
     assert_eq!(after.token_share, Some(0.1));
     assert_eq!(before.work_items, after.work_items);
+    Ok(())
+}
+#[test]
+fn daily_goal_mix_puts_usage_in_work_kind_buckets_not_intent() -> Result<()> {
+    let c = db()?;
+    for (id, tokens, intent) in [("bug-day", 100, "bug_fix"), ("feature-day", 300, "feature")] {
+        session(
+            &c,
+            id,
+            "2026-10-08T10:00:00Z",
+            "2026-10-08T10:10:00Z",
+            tokens,
+        )?;
+        refresh(&c)?;
+        finish(&c, id, intent)?;
+    }
+    let o = daily::Options {
+        scope: trends::Scope::default(),
+        from: Some("2026-10-08".into()),
+        to: Some("2026-10-08".into()),
+        timezone: Some("UTC".into()),
+        follow_up_days: 14,
+    };
+    let r = daily::report_at(&c, &o, at())?;
+    let day = r.days.iter().find(|d| !d.goal_mix.is_empty()).unwrap();
+    let kinds = ["feature", "defect", "chore", "rework", "unclear"];
+    for m in &day.goal_mix {
+        assert!(
+            kinds.contains(&m.label.as_str()),
+            "intent label {} leaked into goal_mix",
+            m.label
+        );
+    }
+    let tokens: i64 = day.goal_mix.iter().map(|m| m.native_tokens).sum();
+    assert!(tokens > 0, "usage must be attributed to work_kind buckets");
     Ok(())
 }
 #[test]
