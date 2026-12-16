@@ -371,9 +371,10 @@ fn report_inner(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Res
         conn,
         "SELECT work_id,ts,kind FROM published_work_event WHERE kind='correction'",
     )?;
-    let intents: BTreeMap<_, _> = works
+    // goal_mix is keyed by work_kind; usage must land in the same buckets.
+    let work_kinds: BTreeMap<_, _> = works
         .iter()
-        .map(|w| (w.id.as_str(), w.intent.as_str()))
+        .map(|w| (w.id.as_str(), w.work_kind.as_str()))
         .collect();
     let mut work_by_day = BTreeMap::new();
     let mut evidence_by_day = BTreeMap::new();
@@ -548,13 +549,13 @@ fn report_inner(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Res
             model.suspect_zero_events += usize::from(u.availability == "suspect_zero");
             day.coverage.suspect_zero_events += usize::from(u.availability == "suspect_zero");
             day.coverage.estimated_events += usize::from(!u.native);
-            let goal_intent = intents
+            let goal_kind = work_kinds
                 .get(u.work.as_str())
                 .copied()
-                .unwrap_or("unclassified")
+                .unwrap_or("unclear")
                 .to_string();
-            let goal = goals.entry(goal_intent.clone()).or_insert_with(|| Mix {
-                label: goal_intent,
+            let goal = goals.entry(goal_kind.clone()).or_insert_with(|| Mix {
+                label: goal_kind,
                 ..Mix::default()
             });
             let (stage, stage_ids) = stages.entry(u.stage.clone()).or_insert_with(|| {
