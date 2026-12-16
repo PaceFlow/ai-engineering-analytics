@@ -1236,6 +1236,7 @@ mod tests {
     use anyhow::Result;
     use serde_json::json;
     use std::fs;
+    use std::path::Path;
     use tempfile::tempdir;
 
     #[test]
@@ -1411,7 +1412,8 @@ mod tests {
         assert_eq!(parsed.session_cwd.as_deref(), Some("/workdir-new"));
         assert_eq!(parsed.structured_writes.len(), 1);
         assert_eq!(
-            parsed.structured_writes[0].abs_path, "/workdir-old/README.md",
+            Path::new(&parsed.structured_writes[0].abs_path),
+            Path::new("/workdir-old/README.md"),
             "the write happened under /workdir-old; it must not be resolved \
              against /workdir-new, the cwd the session later moved to"
         );
