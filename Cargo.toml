@@ -4,7 +4,7 @@ default-members = ["crates/paceflow"]
 resolver = "3"
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/PaceFlow/ai-engineering-analytics"
@@ -22,6 +22,8 @@ thiserror = "2.0.18"
 dirs = "6.0.0"
 md5 = "0.8.0"
 chrono = { version = "0.4.44", features = ["serde"] }
+chrono-tz = "0.10"
+iana-time-zone = "0.1"
 similar = "2"
 terminal_size = "0.4"
 regex = "1.12.2"
