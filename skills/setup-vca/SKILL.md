@@ -32,7 +32,7 @@ On Windows, find binaries with `Get-Command paceflow`; elsewhere use `command -v
 - `paceflow` present and at the latest version: skip.
 - `paceflow` present but older: ask, then upgrade with the same commands as an install.
 - `paceflow` missing: install with the first option that works.
-  1. `cargo binstall -y paceflow` (prebuilt, fast)
+  1. `cargo binstall -y paceflow` (prebuilt, fast). If `cargo binstall --version` failed, `cargo binstall` is not installed: go straight to option 2 and tell the person why. Do not install `cargo-binstall` first.
   2. `cargo install --locked paceflow` (compiles, takes a few minutes)
   3. Release archive from <https://github.com/PaceFlow/ai-engineering-analytics/releases/latest>. Assets: `paceflow-aarch64-apple-darwin.tar.gz`, `paceflow-x86_64-unknown-linux-gnu.tar.gz`, `paceflow-x86_64-pc-windows-msvc.zip`. Other platforms need cargo.
 
@@ -65,17 +65,30 @@ paceflow status
 paceflow session --all-projects --overall
 ```
 
-The first ingest can take several minutes. It only reads local history and writes `~/.vca/vca.db`. Show the person a few lines: sessions found, freshness, anything flagged. If ingest finds no history, say which agent histories it looks for (Claude Code, Codex, Cursor, OpenCode) and continue.
+The first ingest can take 10 minutes or more on a machine with a long agent history. Run it with a long command timeout (at least 20 minutes, for example `timeout: 1200000` in Claude Code), in the foreground. Do not background it and do not kill it because it is quiet. It only reads local history and writes `~/.vca/vca.db`. Show the person a few lines: sessions found, freshness, anything flagged. If ingest finds no history, say which agent histories it looks for (Claude Code, Codex, Cursor, OpenCode) and continue.
 
 ## 3. Sync configuration
 
 ```bash
-paceflow sync status
+paceflow sync status --all-projects
 ```
+
+Always pass `--all-projects`. Without it, `sync status` scopes to the current git repo and fails when run outside one.
 
 - Output starts with `Sync Configuration` and the command exits 0: already configured, skip.
 - Output says `Sync is not configured`: ask the person to run `paceflow sync config` (below).
-- Output shows `Sync Configuration` but then fails with `401` or `403`: the saved token is no longer valid. Ask the person to run `paceflow sync config` and type `update` at the first prompt.
+- Output shows `Sync Configuration` but then fails with `401` or `403`: the saved token is no longer valid. Ask the person to run `paceflow sync config` and type `update` at the first prompt. A rejected token looks like this (exit code 1):
+
+  ```text
+  Sync Configuration
+  Base URL: https://staging.paceflow.io (saved)
+  Organization: SyncTest (01J...) (saved)
+  Token: configured (saved)
+  ...
+  Org Project Eligibility
+  Warning: could not load recognized repositories: sync request failed: 401 Unauthorized {"detail":"Invalid sync token"}
+  Error: sync request failed: 401 Unauthorized {"detail":"Invalid sync token"}
+  ```
 
 The person runs this in their own terminal (in Claude Code they can type `! paceflow sync config`):
 
@@ -85,7 +98,7 @@ paceflow sync config
 
 It asks for the PaceFlow API base URL (the default `http://localhost:8443` is only for local development; use the URL from their Paceflow org), the organization ID or setup URL, their email, and a verification code sent to that email.
 
-Wait until they say it is done, then run `paceflow sync status` again. Do not continue to step 4 until it exits 0.
+Wait until they say it is done, then run `paceflow sync status --all-projects` again. Do not continue to step 4 until it exits 0.
 
 ## 4. Upload
 
@@ -94,7 +107,7 @@ paceflow sync push --all-projects
 paceflow sync status --all-projects
 ```
 
-Report the uploaded count and the remote `Stored Events`. If push says events were skipped from repos "not recognized by PaceFlow", the person must add those repositories to their Paceflow org; this is not a local error. A `401` or `403` means the saved token is not valid: go back to step 3.
+Report the uploaded count and the remote `Stored Events`. If push says events were skipped from repos "not recognized by PaceFlow", it lists them under `Skipped repositories`. Give the person that list: they must add those repositories to their Paceflow org. This is not a local error. A `401` or `403` means the saved token is not valid: go back to step 3.
 
 ## 5. Schedule
 
@@ -104,6 +117,13 @@ paceflow sync schedule status
 ```
 
 `install` is safe to repeat. It prints `already installed` or `Updated` when the binary path changed. It runs `ingest` and `sync push --all-projects` every 6 hours using launchd (macOS), systemd or cron (Linux), or Task Scheduler (Windows). If status reports a non-Paceflow schedule in the way, stop and report it; do not remove it.
+
+An installed schedule is not proof that it works. Check that a run succeeded:
+
+- `paceflow sync schedule status` prints `Last run: <time> (<result>)` and `Last successful run: <time>`. You want a `Last successful run` from the last 6 hours.
+- `Last run: never` on a fresh install is expected. Ask the person whether you may trigger one pass now with `paceflow sync schedule run` (it runs ingest and push, so use the long timeout from step 2), then check status again.
+- `Last run: ... (skipped: another scheduled sync is already running (pid N))` together with `Lock: stale` means an old run died and left its lock. The next run removes it. Run `paceflow sync schedule run` once to confirm.
+- `Last run: ... (failed: ...)`: report the message. Older paceflow versions do not print `Last run`; in that case read the tail of `~/.paceflow/logs/sync-schedule.log` (Windows: `%USERPROFILE%\.paceflow\logs\sync-schedule.log`) and look for `Finished scheduled sync`. Many `Skipped: another scheduled sync is already running` lines in a row mean a stale `~/.paceflow/sync_schedule.lock`; upgrade paceflow (step 1).
 
 ## 6. Git hooks (optional)
 
@@ -123,6 +143,6 @@ End with a short summary:
 - Installed: `paceflow` version, how it was installed, `vca` if present.
 - Ingest: done or failed.
 - Sync: configured org name (no token), uploaded count, remote stored events, skipped repos.
-- Schedule: installed or not, and the backend.
+- Schedule: installed or not, the backend, and the last run result.
 - Hooks: repos done, or skipped.
 - Failures: each one with the fix the person should run.

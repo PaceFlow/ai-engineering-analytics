@@ -166,18 +166,36 @@ pub fn run_scheduled_sync() -> Result<()> {
 }
 
 pub fn run_scheduled_sync_with_runner(runner: &mut dyn ScheduledJobRunner) -> Result<()> {
+    run_scheduled_sync_with(runner, &lock_holder_is_running)
+}
+
+fn run_scheduled_sync_with(
+    runner: &mut dyn ScheduledJobRunner,
+    holder_is_running: &dyn Fn(u32) -> bool,
+) -> Result<()> {
     let paths = ScheduleRuntimePaths::new()?;
     fs::create_dir_all(&paths.app_dir)?;
     fs::create_dir_all(&paths.log_dir)?;
 
-    let lock = match acquire_lock(&paths.lock_path)? {
-        Some(lock) => lock,
-        None => {
-            append_log(
-                &paths.log_path,
-                "Skipped: another scheduled sync is already running",
+    let lock = match acquire_lock(&paths.lock_path, holder_is_running)? {
+        LockOutcome::Acquired { file, replaced } => {
+            if let Some(stale) = replaced {
+                append_log(
+                    &paths.log_path,
+                    &format!("Removed stale lock ({stale}); taking over"),
+                )?;
+            }
+            file
+        }
+        LockOutcome::Held(holder) => {
+            let message = format!("another scheduled sync is already running ({holder})");
+            append_log(&paths.log_path, &format!("Skipped: {message}"))?;
+            record_run(
+                &paths.last_run_path,
+                ScheduleRunResult::Skipped,
+                Some(&message),
             )?;
-            println!("Another Paceflow scheduled sync is already running; skipping.");
+            println!("Another Paceflow scheduled sync is already running ({holder}); skipping.");
             return Ok(());
         }
     };
@@ -185,12 +203,85 @@ pub fn run_scheduled_sync_with_runner(runner: &mut dyn ScheduledJobRunner) -> Re
     append_log(&paths.log_path, "Started scheduled sync")?;
     let result = runner.ingest().and_then(|()| runner.push_all_projects());
     match &result {
-        Ok(()) => append_log(&paths.log_path, "Finished scheduled sync")?,
-        Err(err) => append_log(&paths.log_path, &format!("Scheduled sync failed: {err}"))?,
+        Ok(()) => {
+            append_log(&paths.log_path, "Finished scheduled sync")?;
+            record_run(&paths.last_run_path, ScheduleRunResult::Succeeded, None)?;
+        }
+        Err(err) => {
+            append_log(&paths.log_path, &format!("Scheduled sync failed: {err}"))?;
+            record_run(
+                &paths.last_run_path,
+                ScheduleRunResult::Failed,
+                Some(&err.to_string()),
+            )?;
+        }
     }
     drop(lock);
     let _ = fs::remove_file(&paths.lock_path);
     result
+}
+
+/// How long a lock file without a readable pid may sit before it is treated as abandoned.
+const UNREADABLE_LOCK_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleRunResult {
+    Succeeded,
+    Failed,
+    Skipped,
+}
+
+impl std::fmt::Display for ScheduleRunResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+        })
+    }
+}
+
+/// Outcome of the most recent `paceflow sync schedule run`, persisted so that
+/// `paceflow sync schedule status` can show whether the schedule actually does anything.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScheduleRunRecord {
+    pub last_run_at: String,
+    pub last_result: ScheduleRunResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_success_at: Option<String>,
+}
+
+/// Current state of the scheduled sync lock file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScheduleLockState {
+    Free,
+    Running(String),
+    Stale(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleRunInfo {
+    pub log_path: PathBuf,
+    pub last_run: Option<ScheduleRunRecord>,
+    pub lock: ScheduleLockState,
+}
+
+pub fn schedule_run_info() -> Result<ScheduleRunInfo> {
+    let paths = ScheduleRuntimePaths::new()?;
+    let last_run = read_run_record(&paths.last_run_path)?;
+    let lock = match inspect_lock(&paths.lock_path, &lock_holder_is_running)? {
+        None => ScheduleLockState::Free,
+        Some((holder, true)) => ScheduleLockState::Stale(holder),
+        Some((holder, false)) => ScheduleLockState::Running(holder),
+    };
+    Ok(ScheduleRunInfo {
+        log_path: paths.log_path,
+        last_run,
+        lock,
+    })
 }
 
 struct ScheduleRuntimePaths {
@@ -198,6 +289,7 @@ struct ScheduleRuntimePaths {
     log_dir: PathBuf,
     lock_path: PathBuf,
     log_path: PathBuf,
+    last_run_path: PathBuf,
 }
 
 impl ScheduleRuntimePaths {
@@ -206,6 +298,7 @@ impl ScheduleRuntimePaths {
         let log_dir = app_dir.join("logs");
         Ok(Self {
             lock_path: app_dir.join("sync_schedule.lock"),
+            last_run_path: app_dir.join("sync_schedule_last_run.json"),
             log_path: log_dir.join("sync-schedule.log"),
             app_dir,
             log_dir,
@@ -213,7 +306,77 @@ impl ScheduleRuntimePaths {
     }
 }
 
-fn acquire_lock(path: &Path) -> Result<Option<fs::File>> {
+fn read_run_record(path: &Path) -> Result<Option<ScheduleRunRecord>> {
+    match fs::read_to_string(path) {
+        Ok(contents) => Ok(serde_json::from_str(&contents).ok()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("failed to read {}", path.display())),
+    }
+}
+
+fn record_run(path: &Path, result: ScheduleRunResult, message: Option<&str>) -> Result<()> {
+    let now = now_rfc3339();
+    let previous_success = read_run_record(path)?.and_then(|record| record.last_success_at);
+    let record = ScheduleRunRecord {
+        last_run_at: now.clone(),
+        last_result: result,
+        last_message: message.map(str::to_string),
+        last_success_at: if result == ScheduleRunResult::Succeeded {
+            Some(now)
+        } else {
+            previous_success
+        },
+    };
+    fs::write(path, serde_json::to_string_pretty(&record)?)
+        .with_context(|| format!("failed to write {}", path.display()))
+}
+
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+enum LockOutcome {
+    Acquired {
+        file: fs::File,
+        /// Description of the stale lock that was removed to take the lock, if any.
+        replaced: Option<String>,
+    },
+    Held(String),
+}
+
+fn acquire_lock(path: &Path, holder_is_running: &dyn Fn(u32) -> bool) -> Result<LockOutcome> {
+    if let Some(file) = try_create_lock(path)? {
+        return Ok(LockOutcome::Acquired {
+            file,
+            replaced: None,
+        });
+    }
+    match inspect_lock(path, holder_is_running)? {
+        // The holder finished between our create attempt and the inspection.
+        None => {}
+        Some((holder, false)) => return Ok(LockOutcome::Held(holder)),
+        Some((holder, true)) => {
+            remove_if_exists(path)?;
+            return Ok(match try_create_lock(path)? {
+                Some(file) => LockOutcome::Acquired {
+                    file,
+                    replaced: Some(holder),
+                },
+                // Another run took the lock over first.
+                None => LockOutcome::Held("another run took over a stale lock".to_string()),
+            });
+        }
+    }
+    Ok(match try_create_lock(path)? {
+        Some(file) => LockOutcome::Acquired {
+            file,
+            replaced: None,
+        },
+        None => LockOutcome::Held("lock re-created by another run".to_string()),
+    })
+}
+
+fn try_create_lock(path: &Path) -> Result<Option<fs::File>> {
     match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(mut file) => {
             writeln!(file, "pid={}", std::process::id())?;
@@ -224,9 +387,94 @@ fn acquire_lock(path: &Path) -> Result<Option<fs::File>> {
     }
 }
 
+/// Returns `None` when no lock file exists, otherwise a description of the holder and whether
+/// the lock is stale (its process is gone, or it has no readable pid and is old).
+fn inspect_lock(
+    path: &Path,
+    holder_is_running: &dyn Fn(u32) -> bool,
+) -> Result<Option<(String, bool)>> {
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to read {}", path.display()));
+        }
+    };
+    if let Some(pid) = parse_lock_pid(&contents) {
+        return Ok(Some((format!("pid {pid}"), !holder_is_running(pid))));
+    }
+    let age = fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok());
+    let stale = age.is_some_and(|age| age > UNREADABLE_LOCK_MAX_AGE);
+    Ok(Some(("unknown pid".to_string(), stale)))
+}
+
+fn parse_lock_pid(contents: &str) -> Option<u32> {
+    contents
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pid="))
+        .and_then(|pid| pid.trim().parse().ok())
+}
+
+/// True when `pid` is a live process that could be a Paceflow scheduled run. A pid that is gone,
+/// or that was reused by an unrelated program, means the lock was left behind by a run that died.
+/// If the process table cannot be queried, assume the holder is alive so two syncs never overlap.
+fn lock_holder_is_running(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    match process_name(pid) {
+        Ok(Some(name)) => name.to_ascii_lowercase().contains("paceflow"),
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
+#[cfg(unix)]
+fn process_name(pid: u32) -> Result<Option<String>> {
+    let output = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .context("failed to run ps")?;
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() || name.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(name))
+}
+
+#[cfg(windows)]
+fn process_name(pid: u32) -> Result<Option<String>> {
+    let output = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .context("failed to run tasklist")?;
+    if !output.status.success() {
+        bail!("tasklist failed with {}", output.status);
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let pid_field = format!("\"{pid}\"");
+    Ok(stdout
+        .lines()
+        .find(|line| line.contains(&pid_field))
+        .and_then(|line| line.split(',').next())
+        .map(|name| name.trim_matches('"').to_string()))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn process_name(_pid: u32) -> Result<Option<String>> {
+    bail!("process lookup is not supported on this platform")
+}
+
 fn append_log(path: &Path, message: &str) -> Result<()> {
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{message}")?;
+    writeln!(file, "[{}] {message}", now_rfc3339())?;
     Ok(())
 }
 
@@ -1183,7 +1431,6 @@ fn escape_xml(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-#[cfg(any(target_os = "macos", all(unix, not(target_os = "macos"))))]
 fn remove_if_exists(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -1664,6 +1911,110 @@ mod tests {
         assert!(runner.calls.is_empty());
         let log = fs::read_to_string(tempdir.path().join(".paceflow/logs/sync-schedule.log"))?;
         assert!(log.contains("already running"));
+        Ok(())
+    }
+
+    fn read_last_run(home: &Path) -> Result<ScheduleRunRecord> {
+        let contents = fs::read_to_string(home.join(".paceflow/sync_schedule_last_run.json"))?;
+        Ok(serde_json::from_str(&contents)?)
+    }
+
+    #[test]
+    fn scheduled_run_takes_over_lock_left_by_dead_process() -> Result<()> {
+        let _guard = lock_env();
+        let tempdir = tempdir()?;
+        let _home = ScopedEnvVar::set("PACEFLOW_HOME", tempdir.path());
+        let app_dir = tempdir.path().join(".paceflow");
+        fs::create_dir_all(&app_dir)?;
+        fs::write(app_dir.join("sync_schedule.lock"), "pid=98756\n")?;
+        let mut runner = FakeJobRunner::default();
+
+        run_scheduled_sync_with(&mut runner, &|pid| pid != 98756)?;
+
+        assert_eq!(runner.calls, vec!["ingest", "push_all_projects"]);
+        let log = fs::read_to_string(app_dir.join("logs/sync-schedule.log"))?;
+        assert!(log.contains("Removed stale lock (pid 98756)"));
+        assert!(log.contains("Finished scheduled sync"));
+        assert!(!app_dir.join("sync_schedule.lock").exists());
+        let record = read_last_run(tempdir.path())?;
+        assert_eq!(record.last_result, ScheduleRunResult::Succeeded);
+        assert_eq!(
+            record.last_success_at.as_deref(),
+            Some(record.last_run_at.as_str())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scheduled_run_skips_when_lock_holder_is_alive_and_records_skip() -> Result<()> {
+        let _guard = lock_env();
+        let tempdir = tempdir()?;
+        let _home = ScopedEnvVar::set("PACEFLOW_HOME", tempdir.path());
+        let app_dir = tempdir.path().join(".paceflow");
+        fs::create_dir_all(&app_dir)?;
+        fs::write(
+            app_dir.join("sync_schedule_last_run.json"),
+            r#"{"last_run_at":"2026-01-01T00:00:00Z","last_result":"succeeded","last_success_at":"2026-01-01T00:00:00Z"}"#,
+        )?;
+        fs::write(app_dir.join("sync_schedule.lock"), "pid=4242\n")?;
+        let mut runner = FakeJobRunner::default();
+
+        run_scheduled_sync_with(&mut runner, &|_| true)?;
+
+        assert!(runner.calls.is_empty());
+        assert!(app_dir.join("sync_schedule.lock").exists());
+        let record = read_last_run(tempdir.path())?;
+        assert_eq!(record.last_result, ScheduleRunResult::Skipped);
+        assert!(
+            record
+                .last_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("pid 4242")
+        );
+        assert_eq!(
+            record.last_success_at.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lock_without_pid_is_stale_only_when_old() -> Result<()> {
+        let tempdir = tempdir()?;
+        let path = tempdir.path().join("sync_schedule.lock");
+        fs::write(&path, "locked")?;
+        assert_eq!(
+            inspect_lock(&path, &|_| false)?,
+            Some(("unknown pid".to_string(), false))
+        );
+
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 60 * 60);
+        fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(old)?;
+        assert_eq!(
+            inspect_lock(&path, &|_| false)?,
+            Some(("unknown pid".to_string(), true))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_lock_pid_reads_pid_line() {
+        assert_eq!(parse_lock_pid("pid=98756\n"), Some(98756));
+        assert_eq!(parse_lock_pid("locked"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_holder_is_running_detects_exited_process() -> Result<()> {
+        let mut child = Command::new("sh").args(["-c", "exit 0"]).spawn()?;
+        let pid = child.id();
+        child.wait()?;
+        assert!(!lock_holder_is_running(pid));
+        assert!(lock_holder_is_running(std::process::id()));
         Ok(())
     }
 }

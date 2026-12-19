@@ -9,11 +9,12 @@ use crate::sync::{
     grouped_event_counts, last_sync_run_state, load_saved_sync_config, make_push_request,
     mark_synced_events, normalized_base_url, partition_eligible_sync_events, pending_sync_events,
     reset_local_sync_state, resolve_sync_scope, resolved_sync_config, save_sync_config,
-    sync_env_fallback_keys,
+    skipped_events_by_repo, sync_env_fallback_keys,
 };
 use crate::sync_schedule::{
-    ScheduleInstallOutcome, ScheduleState, current_backend, install_or_update_schedule,
-    run_scheduled_sync, schedule_status, uninstall_schedule,
+    ScheduleInstallOutcome, ScheduleLockState, ScheduleRunInfo, ScheduleState, current_backend,
+    install_or_update_schedule, run_scheduled_sync, schedule_run_info, schedule_status,
+    uninstall_schedule,
 };
 
 const DEFAULT_SYNC_API_BASE_URL: &str = "http://localhost:8443";
@@ -76,6 +77,7 @@ fn run_push(args: SyncPushArgs) -> Result<()> {
             partitioned.skipped.len(),
             partitioned.skipped_repo_keys.len()
         );
+        print_skipped_repositories(&partitioned);
     }
 
     if partitioned.eligible.is_empty() {
@@ -153,6 +155,7 @@ fn run_schedule(command: SyncScheduleCommands) -> Result<()> {
                     status.backend
                 ),
             }
+            print_schedule_run_info(&schedule_run_info()?);
             Ok(())
         }
         SyncScheduleCommands::Uninstall => {
@@ -222,6 +225,7 @@ fn run_status(args: SyncStatusArgs) -> Result<()> {
                 "Skipped Repositories: {}",
                 partitioned.skipped_repo_keys.len()
             );
+            print_skipped_repositories(&partitioned);
         }
         Err(err) => {
             println!("\nOrg Project Eligibility");
@@ -368,6 +372,44 @@ fn print_env_override_notice() {
          Unset it (or run `paceflow sync reset`) if you intended to use the environment value.",
         active.join(", ")
     );
+}
+
+fn print_skipped_repositories(partitioned: &crate::sync::EligibleSyncEvents) {
+    let by_repo = skipped_events_by_repo(partitioned);
+    if by_repo.is_empty() {
+        return;
+    }
+    println!("Skipped repositories (add them to your PaceFlow organization to sync their events):");
+    for (repo_key, count) in by_repo {
+        println!("  {repo_key}: {count} events");
+    }
+}
+
+fn print_schedule_run_info(info: &ScheduleRunInfo) {
+    match &info.last_run {
+        Some(record) => {
+            match &record.last_message {
+                Some(message) => println!(
+                    "Last run: {} ({}: {message})",
+                    record.last_run_at, record.last_result
+                ),
+                None => println!("Last run: {} ({})", record.last_run_at, record.last_result),
+            }
+            println!(
+                "Last successful run: {}",
+                record.last_success_at.as_deref().unwrap_or("never")
+            );
+        }
+        None => println!("Last run: never"),
+    }
+    match &info.lock {
+        ScheduleLockState::Free => {}
+        ScheduleLockState::Running(holder) => println!("Lock: held by a running sync ({holder})"),
+        ScheduleLockState::Stale(holder) => {
+            println!("Lock: stale ({holder} is not running); the next run will take it over")
+        }
+    }
+    println!("Log: {}", info.log_path.display());
 }
 
 fn print_event_counts(label: &str, counts: &std::collections::BTreeMap<String, usize>) {
