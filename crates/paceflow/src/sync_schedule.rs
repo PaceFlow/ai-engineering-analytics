@@ -1431,7 +1431,6 @@ fn escape_xml(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-#[cfg(any(target_os = "macos", all(unix, not(target_os = "macos"))))]
 fn remove_if_exists(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
