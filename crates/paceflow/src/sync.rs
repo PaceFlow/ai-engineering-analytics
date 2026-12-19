@@ -488,6 +488,22 @@ pub fn partition_eligible_sync_events(
     }
 }
 
+/// Skipped event counts per repository, so people can see which repos to add to their org.
+/// Events without a repository are grouped under `(no repository)`.
+pub fn skipped_events_by_repo(partitioned: &EligibleSyncEvents) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for event in &partitioned.skipped {
+        let key = event
+            .repo_key
+            .as_deref()
+            .filter(|repo_key| !repo_key.is_empty())
+            .unwrap_or("(no repository)")
+            .to_string();
+        *counts.entry(key).or_default() += 1;
+    }
+    counts
+}
+
 pub fn mark_synced_events(
     conn: &mut Connection,
     organization_id: &str,
@@ -1575,6 +1591,12 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>(),
             vec!["git:github.com/personal/weekend".to_string()]
+        );
+        assert_eq!(
+            skipped_events_by_repo(&partitioned)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec![("git:github.com/personal/weekend".to_string(), 1)]
         );
     }
 
