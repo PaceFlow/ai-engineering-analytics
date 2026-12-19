@@ -27,6 +27,15 @@ Conversation analytics: `vca usage`, `vca quota`, `vca sessions`, `vca tasks`, `
 
 In `vca tui`, open a session for its **Overview**: request count and peak context, context sources and estimated repeated footprint, tool calls by type, and skills observed. Use Tab for the Conversation, Context, Skills, and Turn Context details; select a Context request and press `x` to inspect its origins. `vca show SESSION --turn-context` gives the same source-only turn progression without prompt text. User turns are coding-agent boundaries and are not asserted to be external runs. Press `8` for skill frequency across sessions. Explicit `skill` tool calls count as invocations; listings, direct injections, and file loads appear separately. When a native listing identifies the skill, the frequency view can compare tasks with the same intent, role, and stage; otherwise relevant opportunities remain unknown. Press `w` in the session Skills tab to compare downstream usage through task completion, session end, or the next skill call. These windows can overlap and include other work, so their tokens and costs are not a causal price for a skill. Current repository skill files can supply a fingerprint and optional classifier context, but the file's historical version is unverified unless the harness captured it. OpenCode's native usage and cost fields may be empty even when an external gateway charged for the request; gateway-only spend is unavailable here. When native usage is absent, session detail shows token and cost figures as unavailable and still reports captured context characters, tools, and skills.
 
+## Set up with a coding agent
+
+[`skills/setup-vca/SKILL.md`](skills/setup-vca/SKILL.md) is an agent skill that installs `paceflow` and sets up Paceflow sync in one go: install, first ingest, sync config, first upload, the 6-hour schedule, and optional pre-commit hooks. It is safe to run again; finished steps are skipped.
+
+- Claude Code: copy `skills/setup-vca` to `~/.claude/skills/setup-vca`, then run `/setup-vca`.
+- Codex and other agents: ask the agent to "follow skills/setup-vca/SKILL.md" (give it the raw GitHub URL if the repo is not checked out).
+
+The agent never sees your credentials. When it reaches `paceflow sync config`, you type the API URL, organization, email and verification code into that prompt yourself.
+
 ## Automatic history discovery in 0.3.0
 
 Both commands use the same analytics database at `~/.vca/vca.db`. On the first data-using command, either executable automatically discovers and copies previous history from these locations:
