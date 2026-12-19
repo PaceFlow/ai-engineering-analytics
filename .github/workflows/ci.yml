@@ -52,3 +52,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: python3 -m unittest discover -s packaging -p "test_*.py"
       - run: python3 packaging/verify_packages.py
+
+  # Review/QA skill: runs after the tests and posts one AI review comment
+  # (acceptance criteria, test results, bugs). See .github/review-skill.md.
+  review:
+    needs: [build, lint, test, source-packages]
+    if: always() && github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/review-skill.yml
+    with:
+      test_results: ${{ toJSON(needs) }}
+    secrets: inherit
