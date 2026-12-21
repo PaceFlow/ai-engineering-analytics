@@ -158,6 +158,31 @@ vca classify eval                                      # accuracy against your l
 
 Content levels are `evidence_only`, `user_text`, `conversation` (default; code blocks stripped) and `full`. Secrets, emails and home paths are always redacted. Requests ask for zero data retention and do not fall back to other providers. Answers are cached by content, so re-running only sends what changed; runs stop at `--max-usd` and the monthly budget in `~/.vca/classifier.json`. In the TUI, `K` shows the same estimate and consent screen for the selected sessions and `e` edits labels, task starts and completion turns.
 
+#### Using your local Claude Code or Codex instead
+
+With a local backend the classifier asks the Claude Code or Codex already installed and logged in on this machine. It needs no OpenRouter key.
+
+```bash
+vca classify config --backend claude          # or codex; openrouter switches back
+vca classify plan --days 7                    # requests and estimated tokens; sends nothing
+vca classify run --days 7 --max-requests 20   # asks for confirmation (or --yes)
+vca classify status                           # backend, destination, limit, usage
+```
+
+| Backend | Where the redacted text goes | What it uses |
+|---|---|---|
+| `openrouter` (default) | OpenRouter, then TypeSafe's Jev model, with zero data retention requested | OpenRouter credit, limited by the dollar caps |
+| `claude` | Anthropic, through your Claude Code login (`claude-haiku-5-5`) | your Claude plan's limits, or API billing if Claude Code uses an API key |
+| `codex` | OpenAI, through your Codex login (`gpt-6-luna`) | your ChatGPT plan's limits, or API billing if Codex uses an API key |
+
+- **Limits.** Dollar caps mean nothing on a subscription, so a local run stops after 50 requests. Change that for one run with `--max-requests`, or for all runs, automatic ones included, with `classify config --max-requests`. Failed requests count. Each run and each resume gets the full limit again, and answers already stored are not asked again. Local runs add nothing to the OpenRouter spend.
+- **Data settings.** `vca` cannot request zero data retention from a local agent. The data settings of that login apply.
+- **Isolation.** Each request is one short agent process in an empty temporary directory, without tools, MCP servers, hooks, project instructions or a saved transcript, so these calls never appear as sessions. Session text is passed on stdin only. One exception: Codex always adds your own global `~/.codex/AGENTS.md`; the classifier tells it to ignore other instructions.
+- **Models.** `classify config --backend claude --agent-model <full model id>` picks another model, and `--agent-path` sets the executable if it is not on `PATH`. Every answer is stored with the backend and model that gave it, for example `claude-code/claude-haiku-5-5`. Switching either asks again instead of reusing answers. Labels from any backend show the source `jev`.
+- **Confidence.** Local agents report their own confidence, while Jev's comes from the model's probabilities. The `confident` and `tentative` bands may therefore not mean the same. Label some goals by hand and check with `classify eval` before you trust them.
+- **Errors.** If the agent is missing, not logged in or at its usage limit, the run stops and says so. A timeout or an unreadable answer only skips that request, and the next run asks it again.
+- **Versions.** Tested with Claude Code 2.1.345 and Codex 0.178.0. An older version that lacks one of the isolation options stops with an error instead of running without it.
+
 ### Work stages and the 12 habits
 
 Every user turn gets a **stage** (what kind of work happened: explore, research, plan, clarify, implement, tests, verify, debug, review, refine, docs, ship) and a **request kind** (what you asked for: new request, your own plan, acceptance criteria, clarification, refinement, correction, requirement change, "how does it work", review, approve, ship). Without classification these come from tool evidence and keywords (marked `h`). `vca classify run` asks Jev for them on every turn, in the same request as task splitting. Jev also answers per-turn flags: you asked the agent to ask, minimal change demanded, sources cited, the agent asked questions, done claimed without evidence, unrequested changes, and tests changed to pass.

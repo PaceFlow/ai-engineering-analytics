@@ -4,6 +4,18 @@ Lessons from incidents and investigations that the code alone doesn't make obvio
 Add an entry when something cost real time to find. Keep each entry short: what happened,
 why, and the rule to follow now. Newest first.
 
+## Codex takes its tools from the model catalog, not only from feature flags (2026-12)
+
+**What happened:** for the local classifier backend, `codex exec` with the shell, hooks, plugins
+and sub-agent features off still offered the model a code runner, `apply_patch` and sub-agents.
+
+**Why:** current models are listed with `tool_mode: code_mode_only` and `multi_agent_version: v2`,
+and Codex follows that entry whatever `features.*` says. The CLI output does not show it. We only
+saw it by pointing the CLI at a local fake API server and reading the request.
+
+**Rule:** `classify/agent.rs` passes its own `model_catalog_json`, made from the installed version's
+`codex debug models`. To check an agent's isolation, read the request it sends, not its flags.
+
 ## Two GitHub bug-signal tables answer different questions (2026-12)
 
 **What happened:** building the `work_kind` classifier's "linked issue already labeled a

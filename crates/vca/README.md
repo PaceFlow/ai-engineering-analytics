@@ -180,7 +180,7 @@ vca habits                        # the team's 12 habits: adoption and outcomes
 vca tui                           # interactive explorer with drill-down
 ```
 
-Sessions are split into **tasks** (one goal each). Without classification each session is one task. The optional classifier (`vca classify`, opt-in, previewable and budget-capped) uses TypeSafe's Jev model through OpenRouter to split long sessions into tasks, decide when each was completed, and label intent, outcome and user feedback. Your own labels (`vca classify set`, or `e` in the TUI) always win. See the [User Guide](USER_GUIDE.md#conversations-usage-quota-and-tasks).
+Sessions are split into **tasks** (one goal each). Without classification each session is one task. The optional classifier (`vca classify`, opt-in, previewable and budget-capped) uses TypeSafe's Jev model through OpenRouter, or the Claude Code or Codex installed on your machine, to split long sessions into tasks, decide when each was completed, and label intent, outcome and user feedback. Your own labels (`vca classify set`, or `e` in the TUI) always win. The backend decides where the redacted text goes: OpenRouter and TypeSafe by default, Anthropic with `vca classify config --backend claude`, OpenAI with `--backend codex`. Local backends need no OpenRouter key and stop after 50 requests per run unless you change it. See the [User Guide](USER_GUIDE.md#using-your-local-claude-code-or-codex-instead).
 
 ### Reviewing a session's numbers
 

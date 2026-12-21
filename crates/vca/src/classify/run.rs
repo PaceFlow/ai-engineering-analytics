@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use crate::classify::client::{
     Answer, DecisionClient, DecisionRequest, ErrorKind, answer_valid, band,
 };
-use crate::classify::config::ClassifierConfig;
+use crate::classify::config::{Backend, ClassifierConfig};
 use crate::classify::heuristic::{task_unit_key, turn_unit_key};
 use crate::classify::questions::{
     QUESTION_SET_VERSION, SKILL_QUESTION_VERSION, completion_question, exchange_questions,
@@ -98,6 +98,8 @@ impl Passes {
 pub struct RunOptions {
     pub level: Level,
     pub max_usd: f64,
+    /// Stop after this many requests; `None` is unlimited.
+    pub max_requests: Option<usize>,
     pub passes: Passes,
     /// Count units and tokens without sending anything.
     pub dry_run: bool,
@@ -109,9 +111,16 @@ pub struct RunOptions {
 pub struct RunSummary {
     pub run_id: Option<i64>,
     pub job_id: Option<i64>,
+    pub backend: Backend,
+    /// The model asked, as stored with its answers.
+    pub model: String,
     pub sessions: usize,
     pub excluded_projects: usize,
     pub units: BTreeMap<String, usize>,
+    /// Requests a plan would send, or a run has sent, failed ones included.
+    pub requests: usize,
+    pub max_requests: Option<usize>,
+    /// Requests that were answered.
     pub sent: usize,
     pub cached: usize,
     pub failed: usize,
@@ -128,6 +137,8 @@ pub struct RunSummary {
     pub completion_decisions: usize,
     pub new_completions: usize,
     pub stopped: Option<String>,
+    /// Why the latest failed request failed.
+    pub last_error: Option<String>,
 }
 
 struct Asked {
@@ -184,6 +195,7 @@ pub fn plan_passes(
         &RunOptions {
             level,
             max_usd: f64::INFINITY,
+            max_requests: None,
             passes,
             dry_run: true,
             dispatch_seconds: None,
@@ -292,6 +304,9 @@ fn execute(
         summary: RunSummary {
             budget_usd: budget,
             job_id,
+            backend: config.backend,
+            model: config.model_name(),
+            max_requests: options.max_requests,
             ..RunSummary::default()
         },
         deadline: options
@@ -307,8 +322,8 @@ fn execute(
             "INSERT INTO classifier_run(model, endpoint, question_set_version, level, status)
              VALUES (?1, ?2, ?3, ?4, 'running')",
             params![
-                config.model,
-                config.endpoint,
+                config.model_name(),
+                config.endpoint_name(),
                 QUESTION_SET_VERSION,
                 options.level.as_str()
             ],
@@ -536,8 +551,8 @@ pub fn job_policy(config: &ClassifierConfig) -> String {
         "{}|{}|{}|{}|{}",
         QUESTION_SET_VERSION,
         SKILL_QUESTION_VERSION,
-        config.model,
-        config.endpoint,
+        config.model_name(),
+        config.endpoint_name(),
         config.level().as_str()
     )
 }
@@ -556,7 +571,7 @@ pub fn resume_job(
         "Classifier policy changed; start a new run"
     );
     anyhow::ensure!(
-        spent < max,
+        config.backend.is_local() || spent < max,
         "This job reached its spending cap; start an explicit new run to extend work"
     );
     let sessions=conn.prepare("SELECT provider,session_id,repo_root FROM classification_job_unit WHERE job_id=?1 AND pass='session' ORDER BY rowid")?.query_map([id],|r|Ok(SessionRef{provider:r.get(0)?,session_id:r.get(1)?,repo_root:r.get(2)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -566,6 +581,7 @@ pub fn resume_job(
             level: Level::parse(&level)
                 .ok_or_else(|| anyhow::anyhow!("Invalid saved content level"))?,
             max_usd: max - spent,
+            max_requests: config.request_limit(None),
             passes: Passes::parse(&passes)
                 .ok_or_else(|| anyhow::anyhow!("Invalid saved passes"))?,
             dry_run: false,
@@ -689,7 +705,7 @@ impl Runner<'_> {
         let Some(client) = self.client else {
             return Ok(());
         };
-        let concurrency = self.config.concurrency.clamp(1, 16);
+        let concurrency = self.config.parallel_requests();
         let mut at = 0;
         while at < units.len() && !self.stopped() {
             if self.deadline.is_some_and(|d| Instant::now() >= d) {
@@ -707,15 +723,23 @@ impl Runner<'_> {
                 at += 1;
                 let unit = &units[index];
                 let (built, questions) = unit.build(self.level);
-                let key = cache_key(&self.config.model, built.level, &questions, &built.state);
+                let key = cache_key(
+                    &self.config.model_name(),
+                    built.level,
+                    &questions,
+                    &built.state,
+                );
                 if self
                     .cached(unit.kind, &unit.key, &key, &questions)?
                     .is_some()
                 {
                     continue;
                 }
+                if self.request_limit_reached(requests.len()) {
+                    break;
+                }
                 let request = DecisionRequest {
-                    model: self.config.model.clone(),
+                    model: self.config.model_name(),
                     state: built.state,
                     questions,
                     provider: self.config.provider.clone(),
@@ -738,10 +762,11 @@ impl Runner<'_> {
                     &repo,
                     self.config.project_monthly_budget_usd,
                 )?;
-                if super::automatic::project_spend(self.conn, &repo)?
-                    + project_reserved.get(&repo).copied().unwrap_or(0.0)
-                    + estimate
-                    > cap
+                if !self.config.backend.is_local()
+                    && super::automatic::project_spend(self.conn, &repo)?
+                        + project_reserved.get(&repo).copied().unwrap_or(0.0)
+                        + estimate
+                        > cap
                 {
                     self.summary.stopped = Some(format!("project budget reached: {repo}"));
                     break;
@@ -754,6 +779,7 @@ impl Runner<'_> {
             if requests.is_empty() {
                 continue;
             }
+            self.summary.requests += requests.len();
             let mut error = None;
             client.decide_many(&requests, &mut |index, response| {
                 let unit = &units[indices[index]];
@@ -780,7 +806,7 @@ impl Runner<'_> {
                 self.prefetched_tasks.insert(unit.key.clone());
                 let (built, questions) = unit.build(self.level);
                 self.prefetched.insert(cache_key(
-                    &self.config.model,
+                    &self.config.model_name(),
                     built.level,
                     &questions,
                     &built.state,
@@ -1194,6 +1220,16 @@ fn task_side(
     Ok(side)
 }
 
+/// Estimated input tokens of one request, with a local agent's own preamble.
+fn request_tokens(config: &ClassifierConfig, request: &DecisionRequest) -> usize {
+    let tokens = estimate_tokens(&request.body());
+    if config.backend.is_local() {
+        tokens + super::agent::OVERHEAD_TOKENS
+    } else {
+        tokens
+    }
+}
+
 fn cache_key(model: &str, level: Level, questions: &Map<String, Value>, state: &Value) -> String {
     format!(
         "{:x}",
@@ -1249,6 +1285,19 @@ impl Runner<'_> {
         self.summary.stopped.is_some()
     }
 
+    /// Whether another request would exceed the run's limit; stops the run if
+    /// so. `reserved` requests are about to be sent but not counted yet.
+    fn request_limit_reached(&mut self, reserved: usize) -> bool {
+        let Some(limit) = self.summary.max_requests else {
+            return false;
+        };
+        if self.summary.requests + reserved < limit {
+            return false;
+        }
+        self.summary.stopped = Some(format!("request limit reached ({limit})"));
+        true
+    }
+
     /// Ask one unit's questions, from cache when the content is unchanged.
     fn ask(&mut self, unit_kind: &str, unit_key: &str, build: &Builder) -> Result<Option<Asked>> {
         *self.summary.units.entry(unit_kind.to_string()).or_default() += 1;
@@ -1256,7 +1305,12 @@ impl Runner<'_> {
         let mut degraded = false;
         loop {
             let (built, questions) = build(level);
-            let key = cache_key(&self.config.model, built.level, &questions, &built.state);
+            let key = cache_key(
+                &self.config.model_name(),
+                built.level,
+                &questions,
+                &built.state,
+            );
             if let Some(cached) = self.cached(unit_kind, unit_key, &key, &questions)? {
                 if self.prefetched.remove(&key) {
                     *self.summary.units.entry(unit_kind.into()).or_default() -= 1;
@@ -1283,14 +1337,15 @@ impl Runner<'_> {
                 }
             }
             let request = DecisionRequest {
-                model: self.config.model.clone(),
+                model: self.config.model_name(),
                 state: built.state.clone(),
                 questions: questions.clone(),
                 provider: self.config.provider.clone(),
             };
-            let tokens = estimate_tokens(&request.body());
+            let tokens = request_tokens(self.config, &request);
             self.summary.redactions += built.redactions;
             let Some(client) = self.client else {
+                self.summary.requests += 1;
                 self.summary.est_tokens += tokens;
                 return Ok(None);
             };
@@ -1321,7 +1376,11 @@ impl Runner<'_> {
             } else {
                 None
             };
+            if !self.prepaid && self.request_limit_reached(0) {
+                return Ok(None);
+            }
             if !self.prepaid
+                && !self.config.backend.is_local()
                 && let Some(repo) = &project
             {
                 let cap = super::automatic::project_cap(
@@ -1344,7 +1403,10 @@ impl Runner<'_> {
             let payload_digest = format!("{:x}", md5::compute(request.body().to_string()));
             let degraded_level =
                 (degraded || built.level != self.level).then(|| built.level.as_str());
-            self.prepaid = false;
+            // The coordinator already counted a prefetched request.
+            if !std::mem::take(&mut self.prepaid) {
+                self.summary.requests += 1;
+            }
             match client.decide(&request) {
                 Ok(response) => {
                     let response_transaction = ResponseTransaction::new(self.conn)?;
@@ -1401,7 +1463,7 @@ impl Runner<'_> {
                         tokens,
                         response.input_tokens,
                         Some(cost),
-                        Some(response.http_status),
+                        (response.http_status != 0).then_some(response.http_status),
                         if invalid > 0 { "invalid_answer" } else { "ok" },
                         response.attempts,
                         degraded_level,
@@ -1411,7 +1473,9 @@ impl Runner<'_> {
                     let manifest = input_manifest(&built.state, built.level);
                     self.conn.execute("UPDATE classifier_request SET input_manifest_json=?1 WHERE request_id=last_insert_rowid()",[manifest.to_string()])?;
                     self.conn.execute("UPDATE classification_result SET evidence_json=?1 WHERE unit_kind=?2 AND unit_key=?3 AND cache_key=?4 AND source='jev'", params![json!({"input_refs":manifest["source_refs"],"supports":[],"contradicts":[],"citation_status":"uncited"}).to_string(),unit_kind,unit_key,key])?;
-                    if let Some(repo) = &project {
+                    if let Some(repo) = &project
+                        && !self.config.backend.is_local()
+                    {
                         self.conn.execute("INSERT OR IGNORE INTO classifier_project_spend(request_id,repo_root,at,usd) VALUES(?1,?2,datetime('now'),?3)",params![self.conn.last_insert_rowid(),repo,cost])?;
                     }
                     response_transaction.commit()?;
@@ -1422,7 +1486,12 @@ impl Runner<'_> {
                         ErrorKind::Transient => "failed_transient",
                         ErrorKind::TooLarge => "too_large",
                         ErrorKind::InvalidRequest => "invalid_request",
-                        ErrorKind::Auth | ErrorKind::Credits => "aborted",
+                        ErrorKind::Timeout => "timeout",
+                        ErrorKind::BadResponse => "invalid_response",
+                        ErrorKind::Auth
+                        | ErrorKind::Credits
+                        | ErrorKind::UsageLimit
+                        | ErrorKind::Unavailable => "aborted",
                     };
                     self.record_request(
                         unit_kind,
@@ -1439,6 +1508,7 @@ impl Runner<'_> {
                         built.redactions,
                         Some(&error.message),
                     )?;
+                    self.summary.last_error = Some(error.message.clone());
                     match error.kind {
                         ErrorKind::TooLarge if !degraded => {
                             if let Some(lower) = built.level.lower() {
@@ -1447,6 +1517,13 @@ impl Runner<'_> {
                                 continue;
                             }
                             self.summary.failed += 1;
+                        }
+                        // Local agents' messages already say what to do.
+                        ErrorKind::UsageLimit | ErrorKind::Unavailable => {
+                            self.summary.stopped = Some(format!("aborted: {}", error.message));
+                        }
+                        ErrorKind::Auth if self.config.backend.is_local() => {
+                            self.summary.stopped = Some(format!("aborted: {}", error.message));
                         }
                         ErrorKind::Auth => {
                             self.summary.stopped =
@@ -1552,7 +1629,7 @@ impl Runner<'_> {
                 answer.probabilities.as_ref().map(Value::to_string),
                 answer.confidence,
                 answer_band,
-                self.config.model,
+                self.config.model_name(),
                 key,
                 self.run_id
             ],
@@ -2449,18 +2526,24 @@ pub fn preview(
         other => anyhow::bail!("unknown pass '{other}' (segment, feedback, labels, completion)"),
     };
     let request = DecisionRequest {
-        model: config.model.clone(),
+        model: config.model_name(),
         state: built.state.clone(),
         questions,
         provider: config.provider.clone(),
     };
-    let body = request.body();
+    let body = if config.backend.is_local() {
+        super::agent::preview(&request)
+    } else {
+        request.body()
+    };
     Ok(json!({
         "unit_key": unit_key,
         "level": built.level.as_str(),
         "redactions": built.redactions,
-        "est_tokens": estimate_tokens(&body),
-        "endpoint": config.endpoint,
+        "est_tokens": request_tokens(config, &request),
+        "backend": config.backend,
+        "model": config.model_name(),
+        "endpoint": config.endpoint_name(),
         "request": body,
     }))
 }
@@ -2634,6 +2717,7 @@ mod tests {
         RunOptions {
             level: Level::Conversation,
             max_usd,
+            max_requests: None,
             passes: Passes::ALL,
             dry_run: false,
             dispatch_seconds: None,
@@ -2848,6 +2932,152 @@ mod tests {
         let mut changed = cfg;
         changed.model = "different-policy".into();
         assert!(resume_job(&conn, id, &changed).is_err());
+        Ok(())
+    }
+
+    fn local(backend: Backend) -> ClassifierConfig {
+        ClassifierConfig {
+            backend,
+            // Exhausted dollar budgets must not hold back a local agent.
+            monthly_budget_usd: 0.0,
+            project_monthly_budget_usd: 0.0,
+            ..ClassifierConfig::default()
+        }
+    }
+
+    fn free(kind: Option<ErrorKind>) -> ScriptedClient {
+        let answers = scripted();
+        ScriptedClient::new(move |request| match kind {
+            Some(kind) => Err(ClientError {
+                kind,
+                status: None,
+                message: "agent says no".into(),
+                attempts: 1,
+            }),
+            None => {
+                answers
+                    .decide(request)
+                    .map(|response| crate::classify::client::DecisionResponse {
+                        cost_usd: Some(0.0),
+                        http_status: 0,
+                        ..response
+                    })
+            }
+        })
+    }
+
+    #[test]
+    fn request_limit_is_exact_and_a_later_run_continues_from_the_cache() -> Result<()> {
+        let config = local(Backend::Claude);
+        let limited = |n| RunOptions {
+            max_requests: Some(n),
+            ..options(0.5)
+        };
+        let (conn, session) = seeded()?;
+        let sessions = std::slice::from_ref(&session);
+        let client = free(None);
+        run(&conn, &client, &config, sessions, &limited(1000))?;
+        let needed = client.calls();
+        assert!(needed > 6, "{needed}");
+
+        for limit in 1..=needed {
+            let (conn, session) = seeded()?;
+            let sessions = std::slice::from_ref(&session);
+            let client = free(None);
+            let first = run(&conn, &client, &config, sessions, &limited(limit))?;
+            assert_eq!(client.calls(), limit);
+            assert_eq!(first.requests, limit);
+            assert_eq!(first.stopped.is_some(), limit < needed, "{first:?}");
+            if limit == needed / 2 {
+                let (sessions, options) = resume_job(&conn, first.job_id.unwrap(), &config)?;
+                assert_eq!(options.max_requests, Some(50));
+                let rest = run(&conn, &client, &config, &sessions, &options)?;
+                assert_eq!(rest.stopped, None);
+                assert_eq!(client.calls(), needed);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn local_runs_record_no_spend_and_name_the_model_that_answered() -> Result<()> {
+        let (conn, session) = seeded()?;
+        let config = local(Backend::Claude);
+        let sessions = std::slice::from_ref(&session);
+        let plan = plan(&conn, &config, sessions, Level::Conversation)?;
+        assert!(plan.requests > 0 && plan.est_tokens > plan.requests * 800);
+        assert_eq!(plan.est_usd, 0.0);
+        let client = free(None);
+        let summary = run(&conn, &client, &config, sessions, &options(0.5))?;
+        assert_eq!(summary.stopped, None);
+        assert_eq!(summary.cost_usd, 0.0);
+        assert_eq!(monthly_spend(&conn)?, 0.0);
+        let spend_rows: i64 =
+            conn.query_row("SELECT COUNT(*) FROM classifier_project_spend", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(spend_rows, 0);
+        let models: String = conn.query_row(
+            "SELECT group_concat(DISTINCT model_version) FROM classification_result WHERE source='jev'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(models, "claude-code/claude-haiku-5-5");
+        let run_row: (String, String) =
+            conn.query_row("SELECT model, endpoint FROM classifier_run", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        assert_eq!(
+            run_row,
+            ("claude-code/claude-haiku-5-5".into(), "local:claude".into())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn backends_and_models_never_share_cached_answers() -> Result<()> {
+        let (conn, session) = seeded()?;
+        let sessions = std::slice::from_ref(&session);
+        let mut other_model = local(Backend::Claude);
+        other_model.claude.model = Some("claude-sonnet-5-5".into());
+        let configs = [
+            config(),
+            local(Backend::Claude),
+            other_model,
+            local(Backend::Codex),
+        ];
+        for config in &configs {
+            let summary = run(&conn, &free(None), config, sessions, &options(0.5))?;
+            assert_eq!(summary.cached, 0, "{}", config.model_name());
+            let again = free(None);
+            run(&conn, &again, config, sessions, &options(0.5))?;
+            assert_eq!(again.calls(), 0, "{}", config.model_name());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn login_and_usage_limit_errors_stop_a_local_run_but_a_bad_answer_does_not() -> Result<()> {
+        for (kind, stops) in [
+            (ErrorKind::Auth, true),
+            (ErrorKind::UsageLimit, true),
+            (ErrorKind::Unavailable, true),
+            (ErrorKind::Timeout, false),
+            (ErrorKind::BadResponse, false),
+        ] {
+            let (conn, session) = seeded()?;
+            let client = free(Some(kind));
+            let config = local(Backend::Codex);
+            let sessions = std::slice::from_ref(&session);
+            let summary = run(&conn, &client, &config, sessions, &options(0.5))?;
+            assert_eq!(client.calls() == 1, stops, "{kind:?}");
+            assert_eq!(summary.requests, client.calls());
+            assert_eq!(
+                summary.stopped,
+                stops.then(|| "aborted: agent says no".to_string())
+            );
+            assert_eq!(summary.last_error.as_deref(), Some("agent says no"));
+        }
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-//! `vca classify`: optional Jev classification (plan, preview, run, overrides, eval).
+//! `vca classify`: optional classification by a model (plan, preview, run, overrides, eval).
 
 use anyhow::{Result, bail};
 use rusqlite::{Connection, params};
@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Read, Write};
 
 use crate::app::AppContext;
-use crate::classify::client::OpenRouterClient;
+use crate::classify::backend;
 use crate::classify::config::{self, ClassifierConfig};
 use crate::classify::heuristic::{task_unit_key, turn_unit_key};
 use crate::classify::overrides;
@@ -17,11 +17,6 @@ use crate::cli::{ClassifyArgs, ClassifyCommands, ClassifyKeyCommands, ClassifySe
 use crate::commands::insights::{filters_from_args, resolve_session};
 use crate::db;
 use crate::explore::{self, SessionSort, format as fmt};
-
-const NOTICE: &str = "Classification sends redacted conversation excerpts to OpenRouter, which routes them to TypeSafe's \
-Jev model. Requests ask for zero data retention (zdr=true) and fail if no such endpoint exists; check the \
-provider's data policy before use. Code blocks are stripped at the default level; secrets, emails and home \
-paths are redacted at every level.";
 
 pub fn run(args: ClassifyArgs, _context: AppContext) -> Result<()> {
     let conn = db::open()?;
@@ -58,10 +53,17 @@ pub fn run(args: ClassifyArgs, _context: AppContext) -> Result<()> {
         ClassifyCommands::Run {
             select,
             max_usd,
+            max_requests,
             passes,
             yes,
             resume,
-        } => run_classifier(&conn, &config, &select, max_usd, &passes, yes, resume),
+        } => {
+            let limits = Limits {
+                max_usd,
+                max_requests: max_requests.map(|n| n as usize),
+            };
+            run_classifier(&conn, &config, &select, limits, &passes, yes, resume)
+        }
         ClassifyCommands::Status => status(&conn, &config),
         ClassifyCommands::Key { command } => match command {
             ClassifyKeyCommands::Set { key } => {
@@ -91,6 +93,10 @@ pub fn run(args: ClassifyArgs, _context: AppContext) -> Result<()> {
             }
         },
         ClassifyCommands::Config {
+            backend: selected,
+            agent_model,
+            agent_path,
+            max_requests,
             level,
             monthly_budget,
             allow_project,
@@ -98,6 +104,32 @@ pub fn run(args: ClassifyArgs, _context: AppContext) -> Result<()> {
             reset_projects,
         } => {
             let mut config = config;
+            let previous = config.backend;
+            if let Some(selected) = selected {
+                config.backend = selected;
+            }
+            if agent_model.is_some() || agent_path.is_some() {
+                let backend = config.backend;
+                let Some(agent) = config.active_agent_mut() else {
+                    bail!(
+                        "--agent-model and --agent-path need a local backend; add --backend claude or codex"
+                    );
+                };
+                if let Some(model) = agent_model {
+                    config::check_agent_model(backend, &model)?;
+                    agent.model = Some(model);
+                }
+                if let Some(path) = agent_path {
+                    let path = std::path::absolute(path)?;
+                    if !path.is_file() {
+                        bail!("{} is not a file", path.display());
+                    }
+                    agent.binary = Some(path.to_string_lossy().into_owned());
+                }
+            }
+            if let Some(limit) = max_requests {
+                config.max_run_requests = Some(limit as usize);
+            }
             if let Some(level) = level {
                 config.default_level = parse_level(&level)?.as_str().into();
             }
@@ -113,6 +145,17 @@ pub fn run(args: ClassifyArgs, _context: AppContext) -> Result<()> {
             let path = config.save()?;
             println!("Saved {}:", path.display());
             println!("{}", serde_json::to_string_pretty(&config)?);
+            if config.backend != previous {
+                println!("\n{}", backend::notice(&config));
+                if config.enabled {
+                    println!(
+                        "Automatic classification is on, so the next ingest uses this backend."
+                    );
+                }
+                if let Some(reason) = backend::blocked_reason(&config)? {
+                    println!("Not ready yet: {reason}");
+                }
+            }
             Ok(())
         }
         ClassifyCommands::Set {
@@ -234,7 +277,15 @@ fn select_sessions(conn: &Connection, select: &ClassifySelectArgs) -> Result<Vec
 }
 
 fn print_plan(summary: &RunSummary, level: Level, config: &ClassifierConfig, month_spent: f64) {
-    println!("Classify with Jev ({} via OpenRouter)", config.model);
+    if config.backend.is_local() {
+        println!(
+            "Classify with {} ({}, local login)",
+            config.backend.label(),
+            config.active_model()
+        );
+    } else {
+        println!("Classify with Jev ({} via OpenRouter)", config.model);
+    }
     println!(
         "Selection: {} sessions ({} excluded by project rules), content level {}",
         summary.sessions,
@@ -252,24 +303,38 @@ fn print_plan(summary: &RunSummary, level: Level, config: &ClassifierConfig, mon
             println!("  {count:>6}  {label}");
         }
     }
+    let cost = if config.backend.is_local() {
+        "no OpenRouter cost, counts against your plan's limits".to_string()
+    } else {
+        format!(
+            "est. cost {} · month left {}",
+            small_usd(summary.est_usd),
+            small_usd((config.monthly_budget_usd - month_spent).max(0.0))
+        )
+    };
     println!(
-        "Already cached: {} units · to send: ~{} input tokens · est. cost {} · month left {}",
+        "Already cached: {} units · to send: {} requests, ~{} input tokens · {cost}",
         summary.cached,
+        summary.requests,
         fmt::tokens(summary.est_tokens as i64),
-        small_usd(summary.est_usd),
-        small_usd((config.monthly_budget_usd - month_spent).max(0.0))
     );
+    println!("Goes to: {}", backend::destination(config));
     println!(
         "Task counts are from the current segmentation; splitting sessions adds task units. Redactions so far: {}.",
         summary.redactions
     );
 }
 
+struct Limits {
+    max_usd: f64,
+    max_requests: Option<usize>,
+}
+
 fn run_classifier(
     conn: &Connection,
     config: &ClassifierConfig,
     select: &ClassifySelectArgs,
-    max_usd: f64,
+    limits: Limits,
     passes: &str,
     yes: bool,
     resume: Option<i64>,
@@ -278,20 +343,16 @@ fn run_classifier(
     let passes = Passes::parse(passes).ok_or_else(|| {
         anyhow::anyhow!("--passes takes segment, feedback, labels, completion, rework or all")
     })?;
-    let Some(key) = config::api_key()? else {
-        bail!(
-            "No OpenRouter key. Set {} or run `vca classify key set`.",
-            config::KEY_ENV
-        );
-    };
-    let (sessions, options) = if let Some(id) = resume {
+    let client = backend::client(config)?;
+    let (sessions, mut options) = if let Some(id) = resume {
         run::resume_job(conn, id, config)?
     } else {
         (
             select_sessions(conn, select)?,
             RunOptions {
                 level,
-                max_usd,
+                max_usd: limits.max_usd,
+                max_requests: None,
                 passes,
                 dry_run: false,
                 dispatch_seconds: None,
@@ -299,15 +360,22 @@ fn run_classifier(
             },
         )
     };
+    options.max_requests = config.request_limit(limits.max_requests);
     let level = options.level;
     let passes = options.passes;
-    let max_usd = options.max_usd;
     let month_spent = run::monthly_spend(conn)?;
     let estimate = run::plan_passes(conn, config, &sessions, level, passes)?;
     print_plan(&estimate, level, config, month_spent);
-    println!("Run cap: {}\n", small_usd(max_usd));
+    let mut caps = Vec::new();
+    if !config.backend.is_local() {
+        caps.push(small_usd(options.max_usd));
+    }
+    if let Some(limit) = options.max_requests {
+        caps.push(format!("{limit} requests"));
+    }
+    println!("Run cap: {}\n", caps.join(" · "));
     if !yes {
-        println!("{NOTICE}\n");
+        println!("{}\n", backend::notice(config));
         if !std::io::stdin().is_terminal() {
             bail!("Re-run with --yes to send.");
         }
@@ -320,8 +388,7 @@ fn run_classifier(
             return Ok(());
         }
     }
-    let client = OpenRouterClient::new(&config.endpoint, &key)?;
-    let summary = run::run(conn, &client, config, &sessions, &options)?;
+    let summary = run::run(conn, client.as_ref(), config, &sessions, &options)?;
     if select.filters.json {
         println!("{}", serde_json::to_string_pretty(&summary)?);
         return Ok(());
@@ -334,7 +401,11 @@ fn run_classifier(
         summary.invalid_answers,
         summary.degraded,
         fmt::tokens(summary.input_tokens),
-        small_usd(summary.cost_usd)
+        if config.backend.is_local() {
+            format!("answered by {}", summary.model)
+        } else {
+            small_usd(summary.cost_usd)
+        }
     );
     println!(
         "{} sessions split · {} completion decisions processed · {} new completions · job {}",
@@ -343,6 +414,11 @@ fn run_classifier(
         summary.new_completions,
         summary.job_id.unwrap_or_default()
     );
+    if summary.stopped.is_none()
+        && let Some(error) = &summary.last_error
+    {
+        println!("Last error: {error}");
+    }
     if let Some(reason) = &summary.stopped {
         println!("Stopped: {reason}. Remaining units stay unclassified; re-run to continue.");
     }
@@ -350,6 +426,21 @@ fn run_classifier(
 }
 
 fn status(conn: &Connection, config: &ClassifierConfig) -> Result<()> {
+    let limit = config
+        .request_limit(None)
+        .map_or("no request limit".to_string(), |n| {
+            format!("at most {n} requests per run")
+        });
+    println!(
+        "Backend {} · {limit}\nText goes to {}",
+        config.backend.command(),
+        backend::destination(config)
+    );
+    if config.backend.is_local()
+        && let Some(reason) = backend::blocked_reason(config)?
+    {
+        println!("Not ready: {reason}");
+    }
     let key_source = if std::env::var(config::KEY_ENV).is_ok_and(|v| !v.trim().is_empty()) {
         format!("env {}", config::KEY_ENV)
     } else if config::api_key()?.is_some() {
@@ -358,28 +449,52 @@ fn status(conn: &Connection, config: &ClassifierConfig) -> Result<()> {
         "none".to_string()
     };
     println!(
-        "Model {} · level {} · key {}",
-        config.model, config.default_level, key_source
+        "Model {} · level {} · OpenRouter key {}{}",
+        config.active_model(),
+        config.default_level,
+        key_source,
+        if config.backend.is_local() {
+            " (not used)"
+        } else {
+            ""
+        }
     );
+    let routing = if config.backend.is_local() {
+        String::new()
+    } else {
+        format!(
+            " · zdr {} · fallbacks {}",
+            config.provider.zdr, config.provider.allow_fallbacks
+        )
+    };
     println!(
-        "Projects: allow {:?} · deny {:?} · zdr {} · fallbacks {}",
-        config.allow_projects,
-        config.deny_projects,
-        config.provider.zdr,
-        config.provider.allow_fallbacks
+        "Projects: allow {:?} · deny {:?}{routing}",
+        config.allow_projects, config.deny_projects
     );
     let (runs, spent_total): (i64, f64) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(cost_usd), 0) FROM classifier_run",
+        "SELECT COUNT(*), COALESCE(SUM(cost_usd), 0) FROM classifier_run WHERE endpoint NOT LIKE 'local:%'",
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     println!(
-        "Spend: {} this month of {} budget · {} all time over {} runs",
+        "OpenRouter spend: {} this month of {} budget · {} all time over {} runs",
         small_usd(run::monthly_spend(conn)?),
         small_usd(config.monthly_budget_usd),
         small_usd(spent_total),
         runs
     );
+    let local: Vec<(String, i64)> = conn
+        .prepare(
+            "SELECT model, SUM(units_sent) FROM classifier_run
+             WHERE endpoint LIKE 'local:%' AND started_at >= datetime('now', 'start of month')
+             GROUP BY model HAVING SUM(units_sent) > 0 ORDER BY model",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !local.is_empty() {
+        let text: Vec<String> = local.iter().map(|(m, n)| format!("{m} {n}")).collect();
+        println!("Answered locally this month: {}", text.join(" · "));
+    }
     let (tasks, jev_tasks, split_sessions): (i64, i64, i64) = conn.query_row(
         "SELECT COUNT(*),
                 SUM(EXISTS(SELECT 1 FROM classification_result r WHERE r.source = 'jev'
@@ -398,7 +513,7 @@ fn status(conn: &Connection, config: &ClassifierConfig) -> Result<()> {
         |row| row.get(0),
     )?;
     println!(
-        "Coverage: {jev_tasks}/{tasks} tasks labelled by Jev · {split_sessions} sessions split into tasks · {overrides} manual overrides"
+        "Coverage: {jev_tasks}/{tasks} tasks labelled by the classifier · {split_sessions} sessions split into tasks · {overrides} manual overrides"
     );
     let failures: Vec<(String, i64)> = conn
         .prepare(

@@ -741,7 +741,7 @@ pub fn run_auto(conn: &Connection, args: AutoArgs) -> Result<()> {
                 &scope,
                 crate::classify::automatic::status(conn, scope.repo.as_deref(), &config)?,
             )?;
-            result["automatic_classification"] = serde_json::json!({"enabled":config.enabled,"scope":"all_ingested_projects","monthly_budget_usd":config.monthly_budget_usd,"project_monthly_budget_usd":config.project_monthly_budget_usd,"max_run_usd":config.max_run_usd,"backfill_days":config.backfill_days,"allow_projects":config.allow_projects,"deny_projects":config.deny_projects});
+            result["automatic_classification"] = serde_json::json!({"enabled":config.enabled,"backend":config.backend,"model":config.model_name(),"destination":crate::classify::backend::destination(&config),"max_run_requests":config.request_limit(None),"scope":"all_ingested_projects","monthly_budget_usd":config.monthly_budget_usd,"project_monthly_budget_usd":config.project_monthly_budget_usd,"max_run_usd":config.max_run_usd,"backfill_days":config.backfill_days,"allow_projects":config.allow_projects,"deny_projects":config.deny_projects});
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         AutoCommand::Enable {
@@ -780,17 +780,32 @@ pub fn run_auto(conn: &Connection, args: AutoArgs) -> Result<()> {
                 .to_rfc3339();
                 conn.execute("UPDATE classifier_auto_project SET since=?1 WHERE julianday(since)>julianday(?1)",[since])?;
             }
+            let caps = if config.backend.is_local() {
+                format!(
+                    "At most {} requests per ingest, no OpenRouter spending;",
+                    config.request_limit(None).unwrap_or_default()
+                )
+            } else {
+                format!(
+                    "Global monthly cap ${:.2}; default project monthly cap ${:.2}; run cap ${:.2};",
+                    config.monthly_budget_usd,
+                    config.project_monthly_budget_usd,
+                    config.max_run_usd
+                )
+            };
             println!(
-                "Enabled the external classifier globally. All current and future ingested projects are covered, subject to project exclusions and spending caps. Future ingestion sends eligible redacted excerpts. Global monthly cap ${:.2}; default project monthly cap ${:.2}; run cap ${:.2}; initial backfill {} days. No content sent by this command.",
-                config.monthly_budget_usd,
-                config.project_monthly_budget_usd,
-                config.max_run_usd,
+                "Enabled the external classifier globally. All current and future ingested projects are covered, subject to project exclusions and spending caps. Future ingestion sends eligible redacted excerpts. {caps} initial backfill {} days. No content sent by this command.",
                 config.backfill_days
             );
-            if crate::classify::config::api_key()?.is_none() {
-                println!(
-                    "Classification pending: configure the classifier API key before ingestion can send excerpts."
-                );
+            println!("{}", crate::classify::backend::notice(&config));
+            if let Some(reason) = crate::classify::backend::blocked_reason(&config)? {
+                if config.backend.is_local() {
+                    println!("Classification pending: {reason}");
+                } else {
+                    println!(
+                        "Classification pending: configure the classifier API key before ingestion can send excerpts."
+                    );
+                }
             }
         }
         AutoCommand::Disable => {

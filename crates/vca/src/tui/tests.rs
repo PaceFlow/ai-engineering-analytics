@@ -543,6 +543,48 @@ fn classify_popup_estimates_then_reports_missing_key() -> Result<()> {
 }
 
 #[test]
+fn classify_popup_names_the_local_backend_and_needs_no_key() -> Result<()> {
+    let _lock = crate::test_support::lock_env();
+    let home = tempfile::tempdir()?;
+    let _home = crate::test_support::ScopedEnvVar::set("VCA_HOME", home.path());
+    let _key = crate::test_support::ScopedEnvVar::unset("OPENROUTER_API_KEY");
+    let mut config = crate::classify::config::ClassifierConfig {
+        backend: crate::classify::config::Backend::Codex,
+        ..Default::default()
+    };
+    config.codex.binary = Some("/nowhere/codex".into());
+    config.save()?;
+    let mut app = app()?;
+    key(&mut app, KeyCode::Char('2'));
+    key(&mut app, KeyCode::Char('K'));
+    key(&mut app, KeyCode::Char('-'));
+    let screen = render(&app, 140, 44);
+    for expected in [
+        "Classify with Codex",
+        "run cap 25 requests",
+        "Sent to OpenAI",
+    ] {
+        assert!(screen.contains(expected), "{expected} in {screen}");
+    }
+    assert!(!screen.contains("Jev"), "{screen}");
+    key(&mut app, KeyCode::Enter);
+    let Some(super::app::Popup::Classify { error, .. }) = app.popup.clone() else {
+        panic!("popup stays open on error");
+    };
+    let error = error.unwrap_or_default();
+    assert!(error.contains("Codex was not found"), "{error}");
+    // A destination changed behind the open window is not used.
+    config.backend = crate::classify::config::Backend::Claude;
+    config.save()?;
+    key(&mut app, KeyCode::Enter);
+    let Some(super::app::Popup::Classify { error, .. }) = app.popup.clone() else {
+        panic!("popup stays open on error");
+    };
+    assert!(error.unwrap_or_default().contains("settings changed"));
+    Ok(())
+}
+
+#[test]
 fn conversation_shows_stages_and_practices_show_habits() -> Result<()> {
     let mut app = app()?;
     key(&mut app, KeyCode::Char('2'));

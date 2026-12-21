@@ -44,6 +44,7 @@ pub struct DecisionResponse {
     pub answers: BTreeMap<String, Answer>,
     pub input_tokens: Option<i64>,
     pub cost_usd: Option<f64>,
+    /// 0 for a local agent, which has no HTTP status to report.
     pub http_status: u16,
     pub attempts: u32,
 }
@@ -60,6 +61,14 @@ pub enum ErrorKind {
     Auth,
     /// 402: abort the run.
     Credits,
+    /// A local agent's plan or rate limit is used up: abort the run.
+    UsageLimit,
+    /// The local agent is missing or cannot run as required: abort the run.
+    Unavailable,
+    /// A local agent gave no answer in time; retried on the next run.
+    Timeout,
+    /// The answer was not the agreed JSON; retried on the next run.
+    BadResponse,
 }
 
 #[derive(Debug, Clone)]

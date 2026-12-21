@@ -102,7 +102,7 @@ pub enum Commands {
     Stages(StagesArgs),
     /// Model prices (LiteLLM's public price map): status, update, show a model
     Pricing(PricingArgs),
-    /// Optional AI task splitting and labels via Jev on OpenRouter (opt-in, previewable)
+    /// Optional AI task splitting and labels via Jev on OpenRouter, or your local Claude Code or Codex (opt-in, previewable)
     #[command(after_help = CLASSIFY_AFTER_HELP)]
     Classify(ClassifyArgs),
 }
@@ -243,17 +243,23 @@ pub struct ReworkArgs {
 }
 
 const CLASSIFY_AFTER_HELP: &str = concat!(
-    "Examples:\n  vca classify plan --days 7                 # what would be sent, estimated cost\n",
+    "Examples:\n  vca classify plan --days 7                 # what would be sent, requests, tokens, cost\n",
     "  vca classify preview <session> --pass segment\n",
     "  vca classify key set                       # reads stdin when the key is omitted\n",
+    "  vca classify config --backend claude       # ask local Claude Code (or codex) instead; no key\n",
+    "  vca classify run --days 7 --max-requests 20\n",
     "  vca classify auto enable                   # enable once for all ingested projects\n",
     "  vca classify auto status --json\n  vca classify auto disable\n",
     "  vca classify auto limits --repo /path/to/project --monthly-budget 1\n",
     "  vca classify run --days 7 --max-usd 0.05 --yes\n",
     "  vca classify set <session> --task 0 intent bug_fix\n",
     "  vca classify set-turn <session> 5 1         # move turn 5 to task 1\n  vca classify eval\n\n",
+    "The backend decides where redacted excerpts go: openrouter (default) sends them to OpenRouter and\n",
+    "TypeSafe, claude to Anthropic and codex to OpenAI, each through that tool's login on this machine.\n",
+    "Local backends cost no OpenRouter money but use your plan's limits, so a run stops after 50 requests\n",
+    "unless you change it (--max-requests, or `classify config --max-requests`).\n\n",
     "Enabling the external classifier covers every current and future ingested project automatically.\n",
-    "Ingestion sends eligible redacted excerpts within configured spending caps and project exclusions.\n",
+    "Ingestion sends eligible redacted excerpts within configured spending or request caps and project exclusions.\n",
     "Saving an API key alone does not enable classification. Manual `classify run` asks for confirmation\n",
     "unless --yes is supplied. Reports never send content. Without classification, each session is one task\n",
     "and labels come from local heuristics (marked h)."
@@ -281,7 +287,7 @@ pub struct ClassifySelectArgs {
 pub enum ClassifyCommands {
     /// Global external-classifier activation and incremental processing after ingestion
     Auto(crate::commands::observe::AutoArgs),
-    /// Count units, tokens and cost a run would send (sends nothing)
+    /// Count units, requests, tokens and cost a run would send (sends nothing)
     Plan(ClassifySelectArgs),
     /// Print the exact request one unit would send
     Preview {
@@ -301,20 +307,23 @@ pub enum ClassifyCommands {
     Run {
         #[command(flatten)]
         select: ClassifySelectArgs,
-        /// Stop before spending more than this (USD)
+        /// Stop before spending more than this (USD); has no effect on local backends
         #[arg(long, default_value_t = 0.50)]
         max_usd: f64,
+        /// Stop after this many requests [default: the configured limit, else 50 on local backends]
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        max_requests: Option<u32>,
         /// Comma list: segment, feedback, labels, completion, rework, all
         #[arg(long, default_value = "all")]
         passes: String,
         /// Do not ask for confirmation
         #[arg(long)]
         yes: bool,
-        /// Resume a saved job using its remaining original spending cap.
+        /// Resume a saved job using its remaining original spending cap and a new request limit.
         #[arg(long)]
         resume: Option<i64>,
     },
-    /// Settings, key source, spend and label coverage
+    /// Settings, backend, key source, spend and label coverage
     Status,
     /// Manage the OpenRouter API key
     Key {
@@ -323,6 +332,18 @@ pub enum ClassifyCommands {
     },
     /// Change classifier settings
     Config {
+        /// Who answers: openrouter (default), or the claude or codex installed on this machine
+        #[arg(long, value_enum)]
+        backend: Option<crate::classify::config::Backend>,
+        /// Full model id for the selected local backend
+        #[arg(long)]
+        agent_model: Option<String>,
+        /// Path of the selected local backend's executable (default: found on PATH)
+        #[arg(long)]
+        agent_path: Option<String>,
+        /// Requests one run may send, on any backend
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        max_requests: Option<u32>,
         /// Default content level
         #[arg(long)]
         level: Option<String>,

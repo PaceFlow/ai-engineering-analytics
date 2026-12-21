@@ -33,7 +33,7 @@ Providers build one normalized `SessionRecord` per session (`db/session_store.rs
 
 `explore/` holds the typed queries (usage, sessions, tasks, groups, quota, context, delivery ladder, rework, practices, compare). The CLI commands and the TUI use them, the TUI through a background loader thread.
 
-`classify/` holds heuristic labels and the optional Jev classifier. The classifier consists of question definitions, state builders with redaction and size limits, a `DecisionClient` trait (OpenRouter implementation plus a scripted test client), and run orchestration with caching, budgets and overrides. Results live in `classification_result` and overrides in `classification_override`, and `view_label_effective` picks override > classifier > heuristic.
+`classify/` holds heuristic labels and the optional model-based classifier. The classifier consists of question definitions, state builders with redaction and size limits, a `DecisionClient` trait (OpenRouter in `client.rs`, local Claude Code and Codex in `agent.rs`, plus a scripted test client), `backend.rs`, which every entry point uses to get the configured client and its consent text, and run orchestration with caching, budgets and overrides. Results live in `classification_result` and overrides in `classification_override`, and `view_label_effective` picks override > classifier > heuristic.
 
 ## Backend integration and releases
 
