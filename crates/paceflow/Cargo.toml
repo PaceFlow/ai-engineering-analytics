@@ -29,13 +29,13 @@ chrono.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
-vca = { package = "vibe-coding-analytics", path = "../vca", version = "=0.4.0" }
+vca = { package = "vibe-coding-analytics", path = "../vca", version = "=0.4.1" }
 
 [dev-dependencies]
 tempfile.workspace = true
 assert_cmd.workspace = true
 insta.workspace = true
-vca = { package = "vibe-coding-analytics", path = "../vca", version = "=0.4.0", features = ["test-support"] }
+vca = { package = "vibe-coding-analytics", path = "../vca", version = "=0.4.1", features = ["test-support"] }
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/paceflow-{ target }{ archive-suffix }"

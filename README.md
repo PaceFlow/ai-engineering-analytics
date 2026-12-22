@@ -82,7 +82,7 @@ Provider assumptions and override names are described in the [VCA guide](crates/
 
 Both crates use the workspace version. A `vX.Y.Z` tag must match both manifests. The release workflow runs checks on Linux, Windows, and macOS, verifies extracted source packages, builds both products' archives, publishes VCA before Paceflow, and creates the GitHub release after both succeed. Publication no longer runs on pushes to `main`.
 
-See [release instructions](packaging/PUBLISHING.md) and [0.4.0 release notes](packaging/RELEASE_NOTES.md).
+See [release instructions](packaging/PUBLISHING.md) and [0.4.1 release notes](packaging/RELEASE_NOTES.md).
 
 ## Observe work over time
 
