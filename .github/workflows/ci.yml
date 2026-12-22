@@ -16,6 +16,17 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets
 
+  # The release builds an x86_64-apple-darwin archive on this runner; build it
+  # on every PR so a break shows up before a tag.
+  build-intel-mac:
+    name: build (macos-15-intel)
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binaries
+        run: cargo build --locked --release -p paceflow --bin paceflow -p vibe-coding-analytics --bin vca
+
   lint:
     name: lint
     runs-on: ubuntu-24.04
