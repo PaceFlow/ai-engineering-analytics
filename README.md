@@ -29,7 +29,7 @@ In `vca tui`, open a session for its **Overview**: request count and peak contex
 
 ## Set up with a coding agent
 
-[`skills/setup-vca/SKILL.md`](skills/setup-vca/SKILL.md) is an agent skill that installs `paceflow` and sets up Paceflow sync in one go: install, first ingest, sync config, first upload, the 6-hour schedule, and optional pre-commit hooks. It is safe to run again; finished steps are skipped.
+[`skills/setup-vca/SKILL.md`](skills/setup-vca/SKILL.md) is an agent skill that installs `paceflow` and sets up Paceflow sync in one go: install, first ingest, sync config, first upload, the 6-hour schedule, the optional goal checker, and optional pre-commit hooks. It is safe to run again; finished steps are skipped.
 
 - Claude Code: copy `skills/setup-vca` to `~/.claude/skills/setup-vca`, then run `/setup-vca`.
 - Codex and other agents: ask the agent to "follow skills/setup-vca/SKILL.md" (give it the raw GitHub URL if the repo is not checked out).
