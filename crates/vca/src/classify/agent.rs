@@ -4,7 +4,8 @@
 //! One request is one short-lived process. Session text is untrusted, so it
 //! only ever travels on stdin, the process starts in an empty private
 //! directory, and the agent is started without tools, MCP servers, hooks,
-//! project instructions or a saved transcript. The last point also keeps the
+//! settings, instructions (the user's global ones included) or a saved
+//! transcript. Codex gets a private `CODEX_HOME` holding only its login. The last point also keeps the
 //! classifier's own calls out of VCA: there is no session file to ingest.
 
 use serde_json::{Map, Value, json};
@@ -13,7 +14,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::classify::client::{
@@ -65,7 +66,24 @@ pub struct AgentClient {
     workdir: tempfile::TempDir,
     /// Holds each call's output and the Codex model catalog.
     scratch: tempfile::TempDir,
-    codex_catalog: OnceLock<Result<PathBuf, ClientError>>,
+    codex_home: OnceLock<Result<CodexHome, ClientError>>,
+}
+
+/// A private `CODEX_HOME` for the classifier's calls. Codex reads the user's
+/// `AGENTS.md`, config, hooks, rules and skills from `CODEX_HOME`, so this one
+/// holds nothing but a copy of `auth.json` and the tool-free model catalog.
+struct CodexHome {
+    home: PathBuf,
+    catalog: PathBuf,
+    login: Option<Login>,
+}
+
+/// `auth.json` in the user's Codex home and the content both copies last had.
+/// Codex may refresh its token during a call, which makes the old refresh
+/// token invalid, so a refreshed copy is written back to the user's home.
+struct Login {
+    real: PathBuf,
+    shared: Mutex<Vec<u8>>,
 }
 
 struct Output {
@@ -86,7 +104,7 @@ impl AgentClient {
             timeout: Duration::from_secs(config.agent_timeout_seconds.max(1)),
             workdir: private("vca-classifier-")?,
             scratch: private("vca-classifier-io-")?,
-            codex_catalog: OnceLock::new(),
+            codex_home: OnceLock::new(),
         })
     }
 
@@ -106,10 +124,7 @@ impl AgentClient {
     fn args(&self) -> Result<Vec<OsString>, ClientError> {
         let args: Vec<OsString> = match self.backend {
             Backend::Codex => {
-                let catalog = self
-                    .codex_catalog
-                    .get_or_init(|| self.write_codex_catalog())
-                    .clone()?;
+                let catalog = &self.codex()?.catalog;
                 let mut args: Vec<OsString> = [
                     "exec",
                     "--ephemeral",
@@ -141,6 +156,9 @@ impl AgentClient {
             _ => [
                 "--print",
                 "--safe-mode",
+                // No user, project or local settings: they can set environment
+                // variables, permissions and more that `--safe-mode` keeps.
+                "--setting-sources=",
                 "--tools",
                 "",
                 "--strict-mcp-config",
@@ -166,8 +184,87 @@ impl AgentClient {
     /// not only from feature flags: current models get a code runner, a patch
     /// tool and sub-agents whatever the flags say. So start from the installed
     /// version's own entry for the model and switch those parts off.
+    fn codex(&self) -> Result<&CodexHome, ClientError> {
+        self.codex_home
+            .get_or_init(|| self.make_codex_home())
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn make_codex_home(&self) -> Result<CodexHome, ClientError> {
+        let io = |err: std::io::Error| {
+            self.error(
+                ErrorKind::Unavailable,
+                format!("could not prepare a private Codex home: {err}"),
+            )
+        };
+        let catalog = self.write_codex_catalog()?;
+        let home = self.scratch.path().join("codex-home");
+        std::fs::create_dir(&home).map_err(io)?;
+        let real = crate::path_utils::codex_home()
+            .map_err(|err| self.error(ErrorKind::Unavailable, err.to_string()))?
+            .join("auth.json");
+        let login = match std::fs::read(&real) {
+            Ok(bytes) => {
+                write_private(&home.join("auth.json"), &bytes).map_err(io)?;
+                Some(Login {
+                    real,
+                    shared: Mutex::new(bytes),
+                })
+            }
+            // Logged in through the keyring or an API key variable, or not at all.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => return Err(io(err)),
+        };
+        Ok(CodexHome {
+            home,
+            catalog,
+            login,
+        })
+    }
+
+    /// Reconcile the two copies of the Codex login. A token Codex refreshed in
+    /// the private home goes back to the user's home; a login the user changed
+    /// meanwhile replaces the private copy.
+    fn sync_login(&self, home: &CodexHome) -> Result<(), ClientError> {
+        let Some(login) = &home.login else {
+            return Ok(());
+        };
+        let io = |err: std::io::Error| {
+            self.error(
+                ErrorKind::Unavailable,
+                format!(
+                    "could not keep the Codex login in {} up to date: {err}",
+                    login.real.display()
+                ),
+            )
+        };
+        let private = home.home.join("auth.json");
+        let mut shared = login
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ours = std::fs::read(&private).unwrap_or_default();
+        let theirs = std::fs::read(&login.real).unwrap_or_default();
+        if theirs != *shared {
+            if theirs.is_empty() {
+                // Logged out: the classifier is logged out too.
+                let _ = std::fs::remove_file(&private);
+            } else {
+                write_private(&private, &theirs).map_err(io)?;
+            }
+            *shared = theirs;
+        } else if ours != *shared && !ours.is_empty() {
+            write_private(&login.real, &ours).map_err(io)?;
+            *shared = ours;
+        }
+        Ok(())
+    }
+
     fn write_codex_catalog(&self) -> Result<PathBuf, ClientError> {
-        let output = self.run(&["debug".into(), "models".into()], "")?;
+        // The catalog lists models only; reading it from the user's home lets
+        // their cached list include models newer than this Codex build.
+        let output = self.run(&["debug".into(), "models".into()], "", None)?;
         if !output.status.success() {
             return Err(self.exited(&output));
         }
@@ -218,7 +315,12 @@ impl AgentClient {
     }
 
     /// Run the agent once, with `stdin` as its only input.
-    fn run(&self, args: &[OsString], stdin: &str) -> Result<Output, ClientError> {
+    fn run(
+        &self,
+        args: &[OsString],
+        stdin: &str,
+        codex_home: Option<&Path>,
+    ) -> Result<Output, ClientError> {
         let failed = |err: std::io::Error| {
             self.error(
                 ErrorKind::Unavailable,
@@ -244,6 +346,9 @@ impl AgentClient {
             .env_remove(crate::classify::config::KEY_ENV);
         for key in PARENT_SESSION_ENV {
             command.env_remove(key);
+        }
+        if let Some(home) = codex_home {
+            command.env("CODEX_HOME", home);
         }
         if let Some(path) = path_with(self.binary.parent()) {
             command.env("PATH", path);
@@ -318,7 +423,13 @@ impl AgentClient {
                 } else {
                     "claude auth login"
                 };
-                format!("{name} is not logged in. Run `{login}`, then try again ({text})")
+                let keyring = if self.backend == Backend::Codex {
+                    ". vca passes Codex only its auth.json, so a login kept in the \
+                     system keyring needs cli_auth_credentials_store = \"file\""
+                } else {
+                    ""
+                };
+                format!("{name} is not logged in. Run `{login}`, then try again{keyring} ({text})")
             }
             ErrorKind::UsageLimit => {
                 format!("{name} usage limit reached. Try again after it resets ({text})")
@@ -467,7 +578,16 @@ const CODEX_SETTINGS: [&str; 22] = [
 
 impl DecisionClient for AgentClient {
     fn decide(&self, request: &DecisionRequest) -> Result<DecisionResponse, ClientError> {
-        let output = self.run(&self.args()?, &input(request))?;
+        let args = self.args()?;
+        let output = if self.backend == Backend::Codex {
+            let home = self.codex()?;
+            self.sync_login(home)?;
+            let output = self.run(&args, &input(request), Some(&home.home));
+            self.sync_login(home)?;
+            output?
+        } else {
+            self.run(&args, &input(request), None)?
+        };
         let (text, input_tokens) = match self.backend {
             Backend::Codex => self.parse_codex(&output)?,
             _ => self.parse_claude(&output)?,
@@ -506,6 +626,22 @@ impl DecisionClient for AgentClient {
             }
         });
     }
+}
+
+/// Write a file only its owner can read, replacing it in one step.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let directory = path.parent().unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.persist(path).map_err(|err| err.error)?;
+    Ok(())
 }
 
 /// What the agent reads on stdin.
@@ -689,6 +825,32 @@ cat > "$d/stdin"; pwd > "$d/cwd"; ls -A > "$d/files"; env > "$d/env"
         (home, config)
     }
 
+    /// A user Codex home full of things the classifier must not see, made the
+    /// `CODEX_HOME` for the test. Hold the guards for the test's duration.
+    fn user_codex_home(
+        home: &Path,
+    ) -> (
+        std::sync::MutexGuard<'static, ()>,
+        crate::test_support::ScopedEnvVar,
+    ) {
+        let lock = crate::test_support::lock_env();
+        let real = home.join("user-codex");
+        std::fs::create_dir_all(real.join("skills/probe")).unwrap();
+        for (name, text) in [
+            ("auth.json", r#"{"tokens":{"refresh_token":"first"}}"#),
+            ("AGENTS.md", "GLOBAL INSTRUCTIONS"),
+            ("config.toml", "[mcp_servers.probe]\ncommand = \"probe\""),
+            ("hooks.json", "{}"),
+            ("skills/probe/SKILL.md", "SKILL"),
+        ] {
+            std::fs::write(real.join(name), text).unwrap();
+        }
+        (
+            lock,
+            crate::test_support::ScopedEnvVar::set("CODEX_HOME", real),
+        )
+    }
+
     fn print(text: &str) -> String {
         format!("cat <<'EOF'\n{text}\nEOF")
     }
@@ -729,6 +891,7 @@ cat > "$d/stdin"; pwd > "$d/cwd"; ls -A > "$d/files"; env > "$d/env"
         let args = read("args");
         for expected in [
             "--safe-mode\n",
+            "--setting-sources=\n",
             "--tools\n\n",
             "--strict-mcp-config\n",
             "--disable-slash-commands\n",
@@ -759,6 +922,7 @@ cat > "$d/stdin"; pwd > "$d/cwd"; ls -A > "$d/files"; env > "$d/env"
             ))
         );
         let (home, config) = fake(Backend::Codex, &body);
+        let _env = user_codex_home(home.path());
         let response = decide(&config).unwrap();
         assert_eq!(response.answers["intent"].label.as_deref(), Some("feature"));
         assert_eq!(
@@ -797,6 +961,8 @@ cat > "$d/stdin"; pwd > "$d/cwd"; ls -A > "$d/files"; env > "$d/env"
             format!("{}\nexit 1", print(&body.to_string()))
         };
         let (claude, codex) = (Backend::Claude, Backend::Codex);
+        let user = tempfile::tempdir().unwrap();
+        let _env = user_codex_home(user.path());
         // Agent texts as printed by Claude Code 2.1.345 and Codex 0.178.0.
         let cases = [
             (
@@ -877,6 +1043,58 @@ cat > "$d/stdin"; pwd > "$d/cwd"; ls -A > "$d/files"; env > "$d/env"
     }
 
     #[test]
+    fn codex_sees_only_its_login_in_a_private_home() {
+        let body = format!(
+            "echo \"$CODEX_HOME\" > \"$d/codex_home\"\n(cd \"$CODEX_HOME\" && find . -type f | sort) > \"$d/home_files\"\n\
+             cp \"$CODEX_HOME/auth.json\" \"$d/auth_seen\"\n\
+             printf '{{\"tokens\":{{\"refresh_token\":\"refreshed\"}}}}' > \"$CODEX_HOME/auth.json\"\n{}",
+            print(&format!(
+                "{}\n{}",
+                json!({"type": "item.completed", "item": {"type": "agent_message", "text": "{\"answers\":{}}"}}),
+                json!({"type": "turn.completed", "usage": {"input_tokens": 1}})
+            ))
+        );
+        let (home, config) = fake(Backend::Codex, &body);
+        let _env = user_codex_home(home.path());
+        let real = home.path().join("user-codex");
+        let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+        let client = AgentClient::new(&config).unwrap();
+        client.decide(&request()).unwrap();
+
+        let private = PathBuf::from(read(home.path().join("codex_home")).trim());
+        assert_ne!(private, real);
+        // Nothing of the user's: no AGENTS.md, config, hooks, rules or skills.
+        assert_eq!(read(home.path().join("home_files")), "./auth.json\n");
+        assert_eq!(
+            read(home.path().join("auth_seen")),
+            r#"{"tokens":{"refresh_token":"first"}}"#
+        );
+        // A token refreshed during the call replaces the user's, which is now void.
+        assert_eq!(
+            read(real.join("auth.json")),
+            r#"{"tokens":{"refresh_token":"refreshed"}}"#
+        );
+        let mode = std::fs::metadata(real.join("auth.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        // A login the user changed since then is what the next call gets.
+        std::fs::write(real.join("auth.json"), "relogged").unwrap();
+        client.decide(&request()).unwrap();
+        assert_eq!(read(home.path().join("auth_seen")), "relogged");
+        assert_eq!(
+            read(real.join("auth.json")),
+            r#"{"tokens":{"refresh_token":"refreshed"}}"#
+        );
+        drop(client);
+        assert!(
+            !private.exists(),
+            "the private home is removed with the client"
+        );
+    }
+
+    #[test]
     fn verbose_list_output_is_read_too() {
         let (_home, config) = fake(
             Backend::Claude,
@@ -903,7 +1121,8 @@ cat > "$d/stdin"; pwd > "$d/cwd"; ls -A > "$d/files"; env > "$d/env"
 
     #[test]
     fn missing_binary_and_unknown_model_say_how_to_fix_it() {
-        let (_home, mut config) = fake(Backend::Codex, "");
+        let (home, mut config) = fake(Backend::Codex, "");
+        let _env = user_codex_home(home.path());
         config.codex.model = Some("gpt-none".into());
         let error = decide(&config).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unavailable);

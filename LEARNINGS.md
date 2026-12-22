@@ -13,8 +13,14 @@ and sub-agent features off still offered the model a code runner, `apply_patch` 
 and Codex follows that entry whatever `features.*` says. The CLI output does not show it. We only
 saw it by pointing the CLI at a local fake API server and reading the request.
 
+Two more gaps showed up the same way. Codex reads the user's global `AGENTS.md` from `CODEX_HOME`
+whatever the flags say. Claude Code's `--safe-mode` drops `CLAUDE.md`, hooks and MCP but still
+applies `settings.json`, including its `env`.
+
 **Rule:** `classify/agent.rs` passes its own `model_catalog_json`, made from the installed version's
-`codex debug models`. To check an agent's isolation, read the request it sends, not its flags.
+`codex debug models`, gives Codex a private `CODEX_HOME` with only `auth.json` (synced back after a
+token refresh), and passes `--setting-sources=` to Claude Code. To check an agent's isolation, read
+the request it sends, not its flags: `tests/agent_isolation.rs` does that offline.
 
 ## Two GitHub bug-signal tables answer different questions (2026-12)
 
