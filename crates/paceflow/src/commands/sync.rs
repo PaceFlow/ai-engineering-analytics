@@ -17,6 +17,8 @@ use crate::sync_schedule::{
     uninstall_schedule,
 };
 
+use vca::classify::config::ClassifierConfig;
+
 const DEFAULT_SYNC_API_BASE_URL: &str = "http://localhost:8443";
 
 pub fn run(args: SyncArgs) -> Result<()> {
@@ -155,7 +157,9 @@ fn run_schedule(command: SyncScheduleCommands) -> Result<()> {
                     status.backend
                 ),
             }
-            print_schedule_run_info(&schedule_run_info()?);
+            let info = schedule_run_info()?;
+            print_schedule_run_info(&info);
+            print_goal_checker(&info);
             Ok(())
         }
         SyncScheduleCommands::Uninstall => {
@@ -211,6 +215,7 @@ fn run_status(args: SyncStatusArgs) -> Result<()> {
     }
 
     print_event_counts("Local Pending", &counts);
+    print_goal_checker(&schedule_run_info()?);
 
     let runtime = new_runtime()?;
     let client = SyncApiClient::new(config.base_url.clone(), Some(config.token.clone()))?;
@@ -410,6 +415,30 @@ fn print_schedule_run_info(info: &ScheduleRunInfo) {
         }
     }
     println!("Log: {}", info.log_path.display());
+}
+
+/// The goal classifier setting and what its last scheduled run did.
+fn print_goal_checker(info: &ScheduleRunInfo) {
+    println!("\nGoal Checker");
+    match ClassifierConfig::load() {
+        Ok(config) if config.enabled => println!(
+            "Setting: on ({}, at most {} requests per scheduled sync)",
+            config.backend.label(),
+            config.scheduled_request_limit()
+        ),
+        Ok(_) => println!(
+            "Setting: off (see `paceflow classify --help`; the scheduled sync classifies nothing)"
+        ),
+        Err(err) => println!("Setting: unreadable ({err:#})"),
+    }
+    match &info.last_classify {
+        Some(record) => println!(
+            "Last scheduled classify: {} ({})",
+            record.at,
+            record.report.describe()
+        ),
+        None => println!("Last scheduled classify: never"),
+    }
 }
 
 fn print_event_counts(label: &str, counts: &std::collections::BTreeMap<String, usize>) {

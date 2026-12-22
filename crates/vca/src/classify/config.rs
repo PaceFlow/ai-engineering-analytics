@@ -24,6 +24,8 @@ const CONFIG_FILE: &str = "classifier.json";
 const KEY_FILE: &str = "openrouter_token";
 /// Requests one run may send through a local agent unless told otherwise.
 pub const DEFAULT_LOCAL_REQUESTS: usize = 50;
+/// Requests one background run of `paceflow sync schedule run` may send.
+pub const DEFAULT_SCHEDULED_REQUESTS: usize = 20;
 /// Each local request is a separate agent process.
 const MAX_LOCAL_PROCESSES: usize = 4;
 
@@ -109,6 +111,9 @@ pub struct ClassifierConfig {
     /// Requests one run may send. Unset means no limit on OpenRouter, where the
     /// dollar caps apply, and `DEFAULT_LOCAL_REQUESTS` on a local agent.
     pub max_run_requests: Option<usize>,
+    /// Requests one scheduled background sync may send, on any backend. Kept
+    /// small so a subscription is never drained by the schedule.
+    pub scheduled_max_requests: usize,
     pub backfill_days: u32,
     /// USD per million input tokens, used for estimates only; actual cost
     /// comes from each response's `usage.cost`.
@@ -152,6 +157,7 @@ impl Default for ClassifierConfig {
             project_monthly_budget_usd: 2.0,
             max_run_usd: 0.50,
             max_run_requests: None,
+            scheduled_max_requests: DEFAULT_SCHEDULED_REQUESTS,
             backfill_days: 56,
             input_price_per_million: 0.042,
             allow_projects: Vec::new(),
@@ -247,6 +253,14 @@ impl ClassifierConfig {
         explicit
             .or(self.max_run_requests)
             .or(self.backend.is_local().then_some(DEFAULT_LOCAL_REQUESTS))
+    }
+
+    /// Request limit of one scheduled background run: the scheduled cap, never
+    /// more than the limit of a normal run.
+    pub fn scheduled_request_limit(&self) -> usize {
+        let scheduled = self.scheduled_max_requests.max(1);
+        self.request_limit(None)
+            .map_or(scheduled, |limit| limit.min(scheduled))
     }
 
     pub fn parallel_requests(&self) -> usize {
@@ -409,5 +423,21 @@ mod tests {
         assert_eq!(config.request_limit(None), Some(9));
         assert!(check_agent_model(Backend::Claude, "haiku").is_err());
         assert!(check_agent_model(Backend::Claude, "claude-haiku-5-5").is_ok());
+    }
+
+    #[test]
+    fn scheduled_runs_have_a_small_cap_never_above_the_run_limit() {
+        let mut config: ClassifierConfig = serde_json::from_str(r#"{"backend":"claude"}"#).unwrap();
+        assert_eq!(config.scheduled_request_limit(), DEFAULT_SCHEDULED_REQUESTS);
+        config.max_run_requests = Some(5);
+        assert_eq!(config.scheduled_request_limit(), 5);
+        config.max_run_requests = None;
+        config.scheduled_max_requests = 0;
+        assert_eq!(config.scheduled_request_limit(), 1);
+        let openrouter = ClassifierConfig::default();
+        assert_eq!(
+            openrouter.scheduled_request_limit(),
+            DEFAULT_SCHEDULED_REQUESTS
+        );
     }
 }

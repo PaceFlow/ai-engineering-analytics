@@ -7,7 +7,7 @@ use super::{
 };
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 pub const UNATTRIBUTED_PROJECT: &str = "__unattributed__";
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectStatus {
@@ -314,8 +314,35 @@ pub(crate) fn run_automatic(
     config: &ClassifierConfig,
     client: &dyn super::client::DecisionClient,
 ) -> Result<Vec<String>> {
+    Ok(run_automatic_with(conn, config, client, config.request_limit(None), false)?.messages)
+}
+
+/// What one automatic pass did.
+#[derive(Debug, Clone, Default)]
+struct AutomaticOutcome {
+    messages: Vec<String>,
+    /// Conversations whose core passes finished in this pass.
+    classified: usize,
+    summary: Option<run::RunSummary>,
+    /// Why the run could not start or finish, when it errored.
+    error: Option<String>,
+}
+
+/// A `scheduled` run keeps only the conversations whose planned requests fit
+/// in `max_requests` (at least one), so a small cap finishes a few
+/// conversations instead of starting many. It has no dispatch time budget:
+/// nobody waits on a background run, and the cap and the per-request timeout
+/// bound it.
+fn run_automatic_with(
+    conn: &Connection,
+    config: &ClassifierConfig,
+    client: &dyn super::client::DecisionClient,
+    max_requests: Option<usize>,
+    scheduled: bool,
+) -> Result<AutomaticOutcome> {
+    let mut outcome = AutomaticOutcome::default();
     if !config.enabled {
-        return Ok(vec![]);
+        return Ok(outcome);
     }
     ensure_projects(conn, config)?;
     let policy = auto_policy(config);
@@ -435,9 +462,13 @@ pub(crate) fn run_automatic(
         }
     }
     if chosen.is_empty() {
-        return Ok(messages);
+        outcome.messages = messages;
+        return Ok(outcome);
     }
-    let chosen = fairly_scheduled(conn, chosen)?;
+    let mut chosen = fairly_scheduled(conn, chosen)?;
+    if scheduled && let Some(limit) = max_requests {
+        chosen = fitting(conn, config, chosen, passes, limit)?;
+    }
     let sessions: Vec<_> = chosen.iter().map(|c| c.session.clone()).collect();
     let resumable:Option<(i64,f64,f64)>=conn.query_row("SELECT id,max_usd,spent_usd FROM classification_job WHERE state='pending_auto' AND passes=?1 AND policy=?2 AND spent_usd<max_usd ORDER BY id DESC LIMIT 1",params![passes.names(),run::job_policy(config)],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
     let options = RunOptions {
@@ -445,10 +476,10 @@ pub(crate) fn run_automatic(
         max_usd: resumable
             .map(|(_, max, spent)| (max - spent).min(config.max_run_usd))
             .unwrap_or(config.max_run_usd),
-        max_requests: config.request_limit(None),
+        max_requests,
         passes,
         dry_run: false,
-        dispatch_seconds: Some(config.automatic_dispatch_seconds),
+        dispatch_seconds: (!scheduled).then_some(config.automatic_dispatch_seconds),
         job_id: resumable.map(|r| r.0),
     };
     match run::run(conn, client, config, &sessions, &options) {
@@ -474,6 +505,9 @@ pub(crate) fn run_automatic(
                     "UPDATE classification_job SET state='pending_auto' WHERE id=?1",
                     [id],
                 )?;
+            }
+            if complete && !extended {
+                outcome.classified = chosen.len();
             }
             for candidate in chosen.iter().filter(|_| !extended) {
                 conn.execute("INSERT INTO classifier_auto_state VALUES(?1,?2,?3,?4,?5,?6,datetime('now')) ON CONFLICT(provider,session_id) DO UPDATE SET fingerprint=excluded.fingerprint,question_version=excluded.question_version,status=excluded.status,error=excluded.error,updated_at=excluded.updated_at",params![candidate.session.provider,candidate.session.session_id,candidate.fingerprint,QUESTION_SET_VERSION,if complete{"completed"}else{"pending"},error])?;
@@ -501,10 +535,235 @@ pub(crate) fn run_automatic(
                     )
                 }
             ));
+            outcome.summary = Some(summary);
         }
-        Err(error) => messages.push(format!("Automatic classification pending: {error}")),
+        Err(error) => {
+            messages.push(format!("Automatic classification pending: {error}"));
+            outcome.error = Some(error.to_string());
+        }
     }
-    Ok(messages)
+    outcome.messages = messages;
+    Ok(outcome)
+}
+
+/// The first conversations, in order, whose planned requests add up to at
+/// most `limit`. The first is always kept so a large conversation still makes
+/// progress (its answers are cached for the next run). Planning sends nothing.
+fn fitting(
+    conn: &Connection,
+    config: &ClassifierConfig,
+    chosen: Vec<Candidate>,
+    passes: Passes,
+    limit: usize,
+) -> Result<Vec<Candidate>> {
+    let mut kept = Vec::new();
+    let mut planned = 0;
+    for candidate in chosen {
+        let requests = run::plan_passes(
+            conn,
+            config,
+            std::slice::from_ref(&candidate.session),
+            config.level(),
+            passes,
+        )?
+        .requests;
+        if !kept.is_empty() && planned + requests > limit {
+            break;
+        }
+        planned += requests;
+        kept.push(candidate);
+        if planned >= limit {
+            break;
+        }
+    }
+    Ok(kept)
+}
+
+/// How the classify step of one scheduled background sync ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledResult {
+    /// It ran; it may have stopped at the request cap.
+    Classified,
+    /// The agent or provider stopped it: usage limit, not logged in, credits.
+    Stopped,
+    /// It did not start: classifier off, agent missing, budget reached.
+    Skipped,
+    /// It errored.
+    Failed,
+}
+
+impl std::fmt::Display for ScheduledResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Classified => "classified",
+            Self::Stopped => "stopped",
+            Self::Skipped => "skipped",
+            Self::Failed => "failed",
+        })
+    }
+}
+
+/// What the classify step of one scheduled background sync did. Counts are
+/// conversations; each holds one or more goals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledReport {
+    pub result: ScheduledResult,
+    pub backend: String,
+    pub max_requests: usize,
+    /// Requests sent, failed ones included.
+    pub requests: usize,
+    /// Answers reused from the cache.
+    pub cached: usize,
+    /// Conversations whose goals got a classifier result in this run.
+    pub classified: usize,
+    /// Conversations still waiting for a later run.
+    pub waiting: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl ScheduledReport {
+    pub fn new(config: &ClassifierConfig, result: ScheduledResult, reason: Option<String>) -> Self {
+        Self {
+            result,
+            backend: config.backend.label().to_string(),
+            max_requests: config.scheduled_request_limit(),
+            requests: 0,
+            cached: 0,
+            classified: 0,
+            waiting: 0,
+            reason,
+        }
+    }
+
+    /// One line for logs and status output.
+    pub fn describe(&self) -> String {
+        let mut line = format!(
+            "{}: {} conversation(s) classified, {} waiting; {}/{} requests via {}, {} cached",
+            self.result,
+            self.classified,
+            self.waiting,
+            self.requests,
+            self.max_requests,
+            self.backend,
+            self.cached
+        );
+        if let Some(reason) = &self.reason {
+            line.push_str(&format!(" ({reason})"));
+        }
+        line
+    }
+}
+
+/// The classify step of `paceflow sync schedule run`: classify new
+/// conversations within the scheduled request cap. Never errors; every
+/// problem becomes a report, so the sync goes on.
+pub fn scheduled(conn: &Connection) -> ScheduledReport {
+    let config = match ClassifierConfig::load() {
+        Ok(config) => config,
+        Err(error) => {
+            return ScheduledReport::new(
+                &ClassifierConfig::default(),
+                ScheduledResult::Failed,
+                Some(format!("{error:#}")),
+            );
+        }
+    };
+    if !config.enabled {
+        return ScheduledReport::new(
+            &config,
+            ScheduledResult::Skipped,
+            Some("classifier is off".into()),
+        );
+    }
+    let blocked = ensure_projects(conn, &config)
+        .and_then(|()| backend::blocked_reason(&config))
+        .map_err(|error| format!("{error:#}"));
+    match blocked {
+        Ok(None) => {}
+        Ok(Some(reason)) => {
+            let mut report = ScheduledReport::new(&config, ScheduledResult::Skipped, Some(reason));
+            report.waiting = waiting(conn, &config).unwrap_or(0);
+            return report;
+        }
+        Err(error) => return ScheduledReport::new(&config, ScheduledResult::Failed, Some(error)),
+    }
+    match backend::client(&config) {
+        Ok(client) => run_scheduled(conn, &config, client.as_ref()),
+        Err(error) => ScheduledReport::new(
+            &config,
+            ScheduledResult::Skipped,
+            Some(format!("{error:#}")),
+        ),
+    }
+}
+
+/// `scheduled` with a given client.
+pub fn run_scheduled(
+    conn: &Connection,
+    config: &ClassifierConfig,
+    client: &dyn super::client::DecisionClient,
+) -> ScheduledReport {
+    let limit = config.scheduled_request_limit();
+    let outcome = match run_automatic_with(conn, config, client, Some(limit), true) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            return ScheduledReport::new(
+                config,
+                ScheduledResult::Failed,
+                Some(format!("{error:#}")),
+            );
+        }
+    };
+    let mut report = ScheduledReport::new(config, ScheduledResult::Classified, None);
+    report.classified = outcome.classified;
+    report.waiting = waiting(conn, config).unwrap_or(0);
+    if let Some(error) = outcome.error {
+        report.result = ScheduledResult::Failed;
+        report.reason = Some(error);
+    } else if let Some(summary) = outcome.summary {
+        report.requests = summary.requests;
+        report.cached = summary.cached;
+        match summary.stopped {
+            Some(stopped) if stopped.starts_with("aborted") => {
+                report.result = ScheduledResult::Stopped;
+                report.reason = Some(stopped);
+            }
+            Some(stopped) => report.reason = Some(stopped),
+            None if summary.failed > 0 || summary.invalid_answers > 0 => {
+                report.reason = Some(format!(
+                    "{} failed, {} invalid{}",
+                    summary.failed,
+                    summary.invalid_answers,
+                    summary
+                        .last_error
+                        .map(|error| format!("; last error: {error}"))
+                        .unwrap_or_default()
+                ));
+            }
+            None => {}
+        }
+    } else if let Some(message) = outcome.messages.last() {
+        report.result = ScheduledResult::Skipped;
+        report.reason = Some(
+            message
+                .trim_start_matches("Automatic classification pending: ")
+                .to_string(),
+        );
+    } else {
+        report.reason = Some("nothing new to classify".into());
+    }
+    report
+}
+
+/// Conversations that are ready for classification but not done yet.
+fn waiting(conn: &Connection, config: &ClassifierConfig) -> Result<usize> {
+    Ok(status(conn, None, config)?
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| p.pending)
+        .sum())
 }
 
 #[cfg(test)]
@@ -697,6 +956,92 @@ mod tests {
         assert_eq!(client.calls(), 0);
         assert!(messages.iter().any(|m| m.contains("budget")));
         assert_eq!(run::monthly_spend(&conn)?, 0.0);
+        Ok(())
+    }
+
+    fn local_config(cap: usize) -> ClassifierConfig {
+        ClassifierConfig {
+            enabled: true,
+            backend: crate::classify::config::Backend::Claude,
+            scheduled_max_requests: cap,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn scheduled_run_stays_within_its_cap_and_finishes_what_fits() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        crate::db::init_app_schema(&conn)?;
+        add_session(&conn, "first", Some("/work/first"))?;
+        add_session(&conn, "second", Some("/work/second"))?;
+        let probe = client();
+        run_automatic(&conn, &local_config(usize::MAX), &probe)?;
+        let all = probe.calls();
+        assert!(all >= 2, "{all}");
+
+        let conn = Connection::open_in_memory()?;
+        crate::db::init_app_schema(&conn)?;
+        add_session(&conn, "first", Some("/work/first"))?;
+        add_session(&conn, "second", Some("/work/second"))?;
+        let cap = all - 1;
+        let first = client();
+        let report = run_scheduled(&conn, &local_config(cap), &first);
+        assert!(first.calls() <= cap, "{} > {cap}", first.calls());
+        assert_eq!(report.result, ScheduledResult::Classified, "{report:?}");
+        assert_eq!(report.max_requests, cap);
+        assert_eq!(report.classified, 1, "{report:?}");
+        assert_eq!(report.waiting, 1, "{report:?}");
+        assert_eq!(report.backend, "Claude Code");
+
+        let second = client();
+        let report = run_scheduled(&conn, &local_config(cap), &second);
+        assert_eq!(report.classified, 1, "{report:?}");
+        assert_eq!(report.waiting, 0, "{report:?}");
+
+        let idle = client();
+        let report = run_scheduled(&conn, &local_config(cap), &idle);
+        assert_eq!(idle.calls(), 0);
+        assert_eq!((report.classified, report.waiting), (0, 0), "{report:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn scheduled_run_stops_quietly_on_a_usage_limit() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        crate::db::init_app_schema(&conn)?;
+        add_session(&conn, "first", Some("/work/first"))?;
+        let limited = ScriptedClient::new(|_| {
+            Err(crate::classify::client::ClientError {
+                kind: crate::classify::client::ErrorKind::UsageLimit,
+                status: None,
+                message: "Claude Code usage limit reached".into(),
+                attempts: 1,
+            })
+        });
+        let report = run_scheduled(&conn, &local_config(20), &limited);
+        assert_eq!(report.result, ScheduledResult::Stopped, "{report:?}");
+        assert!(
+            report
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("usage limit")),
+            "{report:?}"
+        );
+        assert_eq!(report.classified, 0);
+        assert_eq!(report.waiting, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn scheduled_run_is_skipped_when_off() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        crate::db::init_app_schema(&conn)?;
+        add_session(&conn, "first", Some("/work/first"))?;
+        let probe = client();
+        let config = ClassifierConfig::default();
+        let outcome = run_automatic_with(&conn, &config, &probe, Some(20), true)?;
+        assert_eq!(probe.calls(), 0);
+        assert!(outcome.summary.is_none());
         Ok(())
     }
 }

@@ -5,7 +5,7 @@ description: Install paceflow and set up Paceflow sync on this machine, so the p
 
 # Set up VCA / Paceflow sync
 
-Goal: `paceflow` is installed, local history is ingested, sync is configured, events are uploaded, and a schedule keeps uploading them.
+Goal: `paceflow` is installed, local history is ingested, sync is configured, events are uploaded, and a schedule keeps uploading them. Optionally, the goal checker adds goal outcomes in the background.
 
 Run each step in order. Every step checks first and skips what is already done. Keep going after a failure when later steps do not depend on it, and record the failure for the summary.
 
@@ -125,7 +125,35 @@ An installed schedule is not proof that it works. Check that a run succeeded:
 - `Last run: ... (skipped: another scheduled sync is already running (pid N))` together with `Lock: stale` means an old run died and left its lock. The next run removes it. Run `paceflow sync schedule run` once to confirm.
 - `Last run: ... (failed: ...)`: report the message. Older paceflow versions do not print `Last run`; in that case read the tail of `~/.paceflow/logs/sync-schedule.log` (Windows: `%USERPROFILE%\.paceflow\logs\sync-schedule.log`) and look for `Finished scheduled sync`. Many `Skipped: another scheduled sync is already running` lines in a row mean a stale `~/.paceflow/sync_schedule.lock`; upgrade paceflow (step 1).
 
-## 6. Git hooks (optional)
+## 6. Goal checker (optional)
+
+Problem it solves: Paceflow can show which goals an agent finished and which it abandoned, but only once a classifier has read the conversations. Without it, every goal stays "open" and the Engineering Analytics report has no outcomes to show.
+
+The goal checker is off by default. Never turn it on yourself: the person reads what it does and runs the commands. Check its current state:
+
+```bash
+paceflow classify status
+paceflow sync schedule status      # shows "Goal Checker" and the last scheduled classify
+```
+
+If it is off, explain it in a few lines and ask whether they want it:
+
+- It sends redacted excerpts of their agent conversations (code blocks stripped, secrets, emails and home paths redacted) to a model, which says how each goal ended.
+- With backend `claude` or `codex` it uses the Claude Code or Codex already installed and logged in on this machine. The text goes to Anthropic or OpenAI under that login and counts against its usage limits. No OpenRouter key is needed.
+- The 6-hour schedule then classifies new goals after each ingest, at most 20 requests per run, and uploads the outcomes with the next push. A usage limit or a lost login only ends that run's classify step; ingest and upload still happen.
+
+If they say yes, they run this in their own terminal (in Claude Code: `! paceflow ...`). Use `codex` instead of `claude` if that is what they use:
+
+```bash
+paceflow classify config --backend claude
+paceflow classify auto enable
+```
+
+`classify config` prints where the text goes; let them read it. `paceflow classify config --scheduled-max-requests N` changes the per-run cap. `paceflow classify auto disable` turns it off again. Then check `paceflow sync schedule status` after the next scheduled run: `Last scheduled classify` shows how many conversations were classified, how many wait, and why a run stopped.
+
+If they say no or are unsure, skip this step and say so in the summary.
+
+## 7. Git hooks (optional)
 
 Ask the person whether they want the Paceflow pre-commit hook, and in which repos. Explain that it blocks commits until sync is configured, and that it chains to any existing pre-commit hook. For each repo they name:
 
@@ -136,7 +164,7 @@ paceflow hooks install --repo <path>    # only if status says it is not installe
 
 Do not use `--force` unless the person asks for it; it overwrites an existing hook instead of chaining it.
 
-## 7. Summary
+## 8. Summary
 
 End with a short summary:
 
@@ -144,5 +172,6 @@ End with a short summary:
 - Ingest: done or failed.
 - Sync: configured org name (no token), uploaded count, remote stored events, skipped repos.
 - Schedule: installed or not, the backend, and the last run result.
+- Goal checker: on (backend) or off, and the last scheduled classify result.
 - Hooks: repos done, or skipped.
 - Failures: each one with the fix the person should run.

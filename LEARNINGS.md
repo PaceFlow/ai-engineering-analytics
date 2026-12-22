@@ -4,6 +4,22 @@ Lessons from incidents and investigations that the code alone doesn't make obvio
 Add an entry when something cost real time to find. Keep each entry short: what happened,
 why, and the rule to follow now. Newest first.
 
+## A small request cap must pick conversations that fit, or nothing ever completes (2026-12)
+
+**What we found:** for the scheduled goal checker (20 requests per run), passing the cap straight
+to the automatic run spreads the requests over every pending conversation. The run stops at the
+cap with each conversation half done, so `classifier_auto_state` marks all of them `pending` and
+the status would show 0 classified, run after run.
+
+**Why:** the automatic run marks its conversations `completed` only when the whole batch finishes.
+The answers it got are cached, so a later run does advance, but nothing reports a finished
+conversation until the entire backlog fits in one run.
+
+**Rule:** a capped background run plans each conversation first (`run::plan_passes`, sends nothing)
+and takes only those that fit the cap, at least one (`automatic::fitting`). Also, `vca ingest`
+already classifies when the classifier is on; a caller that wants its own cap passes the hidden
+`ingest --no-auto-classify`, as `paceflow sync schedule run` does.
+
 ## Codex takes its tools from the model catalog, not only from feature flags (2026-12)
 
 **What happened:** for the local classifier backend, `codex exec` with the shell, hooks, plugins
