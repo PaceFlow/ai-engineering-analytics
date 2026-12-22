@@ -19,6 +19,23 @@ pub const URL_ENV: &str = "VCA_PRICING_URL";
 pub const OFFLINE_ENV: &str = "VCA_PRICING_OFFLINE";
 pub const META_KEY: &str = "_vca_meta";
 const MAX_AGE_HOURS: i64 = 24;
+/// The daily refresh runs inside `ingest`, so it gives up fast on a slow or
+/// blocked network and ingest goes on with the cached or bundled prices.
+const AUTO_REFRESH_TIMEOUTS: DownloadTimeouts = DownloadTimeouts {
+    connect: Duration::from_secs(3),
+    total: Duration::from_secs(10),
+};
+/// `pricing refresh` is asked for by hand, so it may wait longer.
+const FORCED_REFRESH_TIMEOUTS: DownloadTimeouts = DownloadTimeouts {
+    connect: Duration::from_secs(10),
+    total: Duration::from_secs(60),
+};
+
+#[derive(Debug, Clone, Copy)]
+struct DownloadTimeouts {
+    connect: Duration,
+    total: Duration,
+}
 const MIN_ENTRIES: usize = 500;
 const REQUIRED_MODELS: [&str; 2] = ["claude-sonnet-4-5", "gpt-5"];
 
@@ -161,7 +178,12 @@ pub fn refresh_price_map(force: bool) -> RefreshOutcome {
         return RefreshOutcome::Fresh;
     }
     let url = std::env::var(URL_ENV).unwrap_or_else(|_| DEFAULT_URL.to_string());
-    match download(&url).and_then(|raw| {
+    let timeouts = if force {
+        FORCED_REFRESH_TIMEOUTS
+    } else {
+        AUTO_REFRESH_TIMEOUTS
+    };
+    match download(&url, timeouts).and_then(|raw| {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let trimmed = trim(&raw, &now, &url)?;
         write_atomically(&path, &serde_json::to_string(&trimmed)?)?;
@@ -178,8 +200,10 @@ pub fn refresh_price_map(force: bool) -> RefreshOutcome {
     }
 }
 
-fn download(url: &str) -> Result<Value> {
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(20));
+fn download(url: &str, timeouts: DownloadTimeouts) -> Result<Value> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(timeouts.connect)
+        .timeout(timeouts.total);
     if url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost") {
         builder = builder.no_proxy();
     }
@@ -312,6 +336,34 @@ mod tests {
             .unwrap();
         });
         (url, handle)
+    }
+
+    #[test]
+    fn download_gives_up_quickly_when_the_server_never_answers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/prices.json", listener.local_addr().unwrap());
+        // Accept the connection and never answer, like a stalled proxy.
+        let _server = std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().take(1).collect();
+            std::thread::sleep(Duration::from_secs(5));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let result = download(
+            &url,
+            DownloadTimeouts {
+                connect: Duration::from_millis(500),
+                total: Duration::from_millis(500),
+            },
+        );
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn automatic_refresh_timeouts_are_short() {
+        assert!(AUTO_REFRESH_TIMEOUTS.total <= Duration::from_secs(10));
+        assert!(AUTO_REFRESH_TIMEOUTS.connect <= Duration::from_secs(3));
     }
 
     #[test]
