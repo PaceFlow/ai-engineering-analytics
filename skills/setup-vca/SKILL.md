@@ -7,6 +7,8 @@ description: Install paceflow and set up Paceflow sync on this machine, so the p
 
 Goal: `paceflow` is installed, local history is ingested, sync is configured, events are uploaded, and a schedule keeps uploading them. Optionally, the goal checker adds goal outcomes in the background.
 
+This skill matches paceflow 0.4.1 and later. Older versions default `sync config` to a local URL, exit 0 from `sync status` when sync is not configured, and wait 6 hours for the first scheduled run; upgrade them in step 1.
+
 Run each step in order. Every step checks first and skips what is already done. Keep going after a failure when later steps do not depend on it, and record the failure for the summary.
 
 ## Rules
@@ -32,13 +34,19 @@ On Windows, find binaries with `Get-Command paceflow`; elsewhere use `command -v
 - `paceflow` present and at the latest version: skip.
 - `paceflow` present but older: ask, then upgrade with the same commands as an install.
 - `paceflow` missing: install with the first option that works.
-  1. `cargo binstall -y paceflow` (prebuilt, fast). If `cargo binstall --version` failed, `cargo binstall` is not installed: go straight to option 2 and tell the person why. Do not install `cargo-binstall` first.
-  2. `cargo install --locked paceflow` (compiles, takes a few minutes)
-  3. Release archive from <https://github.com/PaceFlow/ai-engineering-analytics/releases/latest>. Assets: `paceflow-aarch64-apple-darwin.tar.gz`, `paceflow-x86_64-unknown-linux-gnu.tar.gz`, `paceflow-x86_64-pc-windows-msvc.zip`. Other platforms need cargo.
+  1. `cargo binstall -y paceflow` (prebuilt, fast). Use it only when `cargo binstall --version` worked. Do not install `cargo-binstall` first.
+  2. Release archive (prebuilt, no Rust needed). Use it when `cargo binstall` is missing and the platform has an archive. Assets on <https://github.com/PaceFlow/ai-engineering-analytics/releases/latest>:
+
+     | Platform | Asset |
+     | --- | --- |
+     | macOS Apple Silicon (`uname -m` prints `arm64`) | `paceflow-aarch64-apple-darwin.tar.gz` |
+     | macOS Intel (`uname -m` prints `x86_64`) | `paceflow-x86_64-apple-darwin.tar.gz` |
+     | Linux x86_64 | `paceflow-x86_64-unknown-linux-gnu.tar.gz` |
+     | Windows x86_64 | `paceflow-x86_64-pc-windows-msvc.zip` |
 
      ```bash
      # macOS / Linux
-     asset=paceflow-aarch64-apple-darwin   # or paceflow-x86_64-unknown-linux-gnu
+     asset=paceflow-aarch64-apple-darwin   # or paceflow-x86_64-apple-darwin, paceflow-x86_64-unknown-linux-gnu
      curl -fsSL -o "$asset.tar.gz" "https://github.com/PaceFlow/ai-engineering-analytics/releases/latest/download/$asset.tar.gz"
      tar -xzf "$asset.tar.gz"
      mkdir -p ~/.local/bin && cp "$asset/paceflow" ~/.local/bin/paceflow
@@ -53,7 +61,8 @@ On Windows, find binaries with `Get-Command paceflow`; elsewhere use `command -v
      Copy-Item "$asset\paceflow.exe" "$env:USERPROFILE\.local\bin\paceflow.exe"
      ```
 
-     If `~/.local/bin` is not on `PATH`, tell the person how to add it (see `packaging/INSTALL.md`). Do not edit shell profiles without asking.
+     If the download returns 404, that release has no archive for this platform: go to option 3. If `~/.local/bin` is not on `PATH`, tell the person how to add it (see `packaging/INSTALL.md`). Do not edit shell profiles without asking.
+  3. `cargo install --locked paceflow` (compiles, takes a few minutes; needs `cargo`). Other platforms only have this option.
 
 Confirm with `paceflow --version` from a new shell. Stop here if `paceflow` is still not on `PATH`.
 
@@ -65,7 +74,7 @@ paceflow status
 paceflow session --all-projects --overall
 ```
 
-The first ingest can take 10 minutes or more on a machine with a long agent history. Run it with a long command timeout (at least 20 minutes, for example `timeout: 1200000` in Claude Code), in the foreground. Do not background it and do not kill it because it is quiet. It only reads local history and writes `~/.vca/vca.db`. Show the person a few lines: sessions found, freshness, anything flagged. If ingest finds no history, say which agent histories it looks for (Claude Code, Codex, Cursor, OpenCode) and continue.
+The first ingest can take 10 minutes or more on a machine with a long agent history. Run it with a long command timeout (at least 20 minutes, for example `timeout: 1200000` in Claude Code), in the foreground. Do not background it and do not kill it because it is quiet. It only reads local history and writes `~/.vca/vca.db`. Show the person a few lines: sessions found, freshness, anything flagged. A `pricing: using cached/bundled LiteLLM prices (...)` line means the price list could not be downloaded; ingest still finishes with the bundled prices, so it is not a failure. If ingest finds no history, say which agent histories it looks for (Claude Code, Codex, Cursor, OpenCode) and continue.
 
 ## 3. Sync configuration
 
@@ -75,20 +84,26 @@ paceflow sync status --all-projects
 
 Always pass `--all-projects`. Without it, `sync status` scopes to the current git repo and fails when run outside one.
 
-- Output starts with `Sync Configuration` and the command exits 0: already configured, skip.
-- Output says `Sync is not configured`: ask the person to run `paceflow sync config` (below).
-- Output shows `Sync Configuration` but then fails with `401` or `403`: the saved token is no longer valid. Ask the person to run `paceflow sync config` and type `update` at the first prompt. A rejected token looks like this (exit code 1):
+- Exit 0 and output starts with `Sync Configuration`: already configured, skip to step 4.
+- Exit non-zero with `Sync is not configured`: ask the person to run `paceflow sync config` (below).
+- Exit non-zero with `401` or `403`: the saved token is no longer valid. Ask the person to run `paceflow sync config` and type `update` at the first prompt. A rejected token looks like this:
 
   ```text
   Sync Configuration
-  Base URL: https://staging.paceflow.io (saved)
+  Base URL: https://app.paceflow.io (saved)
   Organization: SyncTest (01J...) (saved)
   Token: configured (saved)
   ...
   Org Project Eligibility
   Warning: could not load recognized repositories: sync request failed: 401 Unauthorized {"detail":"Invalid sync token"}
-  Error: sync request failed: 401 Unauthorized {"detail":"Invalid sync token"}
+  Error: the saved sync token was rejected; run `paceflow sync config` and type `update`
+
+  Caused by:
+      sync request failed: 401 Unauthorized {"detail":"Invalid sync token"}
   ```
+
+- Exit non-zero with `could not reach PaceFlow`: the network is down or the saved API URL is wrong. Show the person the URL from the `Base URL:` line. If it is wrong, they run `paceflow sync config` and type `update`.
+- Exit non-zero for another reason: report the message and stop.
 
 The person runs this in their own terminal (in Claude Code they can type `! paceflow sync config`):
 
@@ -96,7 +111,12 @@ The person runs this in their own terminal (in Claude Code they can type `! pace
 paceflow sync config
 ```
 
-It asks for the PaceFlow API base URL (the default `http://localhost:8443` is only for local development; use the URL from their Paceflow org), the organization ID or setup URL, their email, and a verification code sent to that email.
+It asks for:
+
+1. The setup URL. The person copies it in Paceflow from Settings > Credentials > Person CLI Sync. It looks like `https://app.paceflow.io/organizations/<id>`. The API URL is taken from it, so there is no URL to type. A bare organization ID also works and uses `https://app.paceflow.io`.
+2. Their email, then the verification code sent to that email.
+
+It prints `Using PaceFlow API <url> (...)`. Only if the person says their org is on another Paceflow server (for example staging), they run `paceflow sync config --base-url <url>` instead.
 
 Wait until they say it is done, then run `paceflow sync status --all-projects` again. Do not continue to step 4 until it exits 0.
 
@@ -116,14 +136,16 @@ paceflow sync schedule install
 paceflow sync schedule status
 ```
 
-`install` is safe to repeat. It prints `already installed` or `Updated` when the binary path changed. It runs `ingest` and `sync push --all-projects` every 6 hours using launchd (macOS), systemd or cron (Linux), or Task Scheduler (Windows). If status reports a non-Paceflow schedule in the way, stop and report it; do not remove it.
+`install` checks the sync config against Paceflow first. If sync is not configured or the token is rejected, it exits non-zero and installs nothing: go back to step 3. Otherwise it is safe to repeat. It prints `Installed`, `Updated` (the binary path changed) or `already installed`. It runs `ingest`, the goal checker from step 6 if it is on, and `sync push --all-projects` every 6 hours using launchd (macOS), systemd or cron (Linux), or Task Scheduler (Windows). On `Installed` or `Updated`, the first run starts right away in the background. If status reports a non-Paceflow schedule in the way, stop and report it; do not remove it.
+
+The pre-commit hook from step 7 also installs this schedule on its first commit once sync is configured. On macOS that means a `dev.paceflow.sync` launchd job can appear after a commit even if you skipped this step.
 
 An installed schedule is not proof that it works. Check that a run succeeded:
 
 - `paceflow sync schedule status` prints `Last run: <time> (<result>)` and `Last successful run: <time>`. You want a `Last successful run` from the last 6 hours.
-- `Last run: never` on a fresh install is expected. Ask the person whether you may trigger one pass now with `paceflow sync schedule run` (it runs ingest and push, so use the long timeout from step 2), then check status again.
+- Right after a fresh install, `Last run: never` or `Lock: held by a running sync` means the first run is still going. The first ingest can take 10 minutes or more. Check again later, or ask the person whether you may run one pass in the foreground with `paceflow sync schedule run` (use the long timeout from step 2). If the background run still holds the lock, that pass is skipped; wait and check status again.
 - `Last run: ... (skipped: another scheduled sync is already running (pid N))` together with `Lock: stale` means an old run died and left its lock. The next run removes it. Run `paceflow sync schedule run` once to confirm.
-- `Last run: ... (failed: ...)`: report the message. Older paceflow versions do not print `Last run`; in that case read the tail of `~/.paceflow/logs/sync-schedule.log` (Windows: `%USERPROFILE%\.paceflow\logs\sync-schedule.log`) and look for `Finished scheduled sync`. Many `Skipped: another scheduled sync is already running` lines in a row mean a stale `~/.paceflow/sync_schedule.lock`; upgrade paceflow (step 1).
+- `Last run: ... (failed: ...)`: report the message, and the last lines of `~/.paceflow/logs/sync-schedule.log` (Windows: `%USERPROFILE%\.paceflow\logs\sync-schedule.log`). Every line there starts with a timestamp; output from the scheduled `ingest` and `push` steps is tagged `[ingest]` and `[push]`.
 
 ## 6. Goal checker (optional)
 
@@ -155,7 +177,7 @@ If they say no or are unsure, skip this step and say so in the summary.
 
 ## 7. Git hooks (optional)
 
-Ask the person whether they want the Paceflow pre-commit hook, and in which repos. Explain that it blocks commits until sync is configured, and that it chains to any existing pre-commit hook. For each repo they name:
+Ask the person whether they want the Paceflow pre-commit hook, and in which repos. Explain that it blocks commits until sync is configured, that it installs the sync schedule from step 5 on the first commit if it is missing, and that it chains to any existing pre-commit hook. For each repo they name:
 
 ```bash
 paceflow hooks status --repo <path>
