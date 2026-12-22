@@ -210,6 +210,7 @@ fn classify_run_labels_a_session_end_to_end() -> Result<()> {
     let options = RunOptions {
         level: Level::Conversation,
         max_usd: 0.02,
+        max_requests: None,
         passes: Passes::ALL,
         dry_run: false,
         dispatch_seconds: None,

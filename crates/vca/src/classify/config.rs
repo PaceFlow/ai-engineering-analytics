@@ -5,6 +5,9 @@
 //! {"enabled": true, "default_level": "conversation", "monthly_budget_usd": 2.0,
 //!  "deny_projects": ["*/client-*"], "provider": {"zdr": true, "allow_fallbacks": false}}
 //! ```
+//!
+//! `"backend": "claude"` or `"codex"` asks the locally installed agent instead
+//! of OpenRouter and needs no key.
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -19,18 +22,93 @@ pub const DEFAULT_ENDPOINT: &str = "https://openrouter.ai/api/alpha/decisions";
 pub const KEY_ENV: &str = "OPENROUTER_API_KEY";
 const CONFIG_FILE: &str = "classifier.json";
 const KEY_FILE: &str = "openrouter_token";
+/// Requests one run may send through a local agent unless told otherwise.
+pub const DEFAULT_LOCAL_REQUESTS: usize = 50;
+/// Each local request is a separate agent process.
+const MAX_LOCAL_PROCESSES: usize = 4;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Who answers the classifier's questions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    /// TypeSafe's Jev model through OpenRouter (needs an API key)
+    #[default]
+    Openrouter,
+    /// The Claude Code installed on this machine
+    Claude,
+    /// The Codex CLI installed on this machine
+    Codex,
+}
+
+impl Backend {
+    pub fn is_local(self) -> bool {
+        self != Self::Openrouter
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Openrouter => "OpenRouter",
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
+
+    /// Setting value, and the local agent's command name.
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::Openrouter => "openrouter",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    fn default_agent_model(self) -> &'static str {
+        match self {
+            Self::Openrouter => DEFAULT_MODEL,
+            Self::Claude => "claude-haiku-5-5",
+            Self::Codex => "gpt-6-luna",
+        }
+    }
+}
+
+/// Settings of one local agent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentPrefs {
+    /// Full model id; unset uses the backend's small, fast default.
+    pub model: Option<String>,
+    /// Path of the executable; unset searches `PATH`.
+    pub binary: Option<String>,
+}
+
+/// Claude Code's short aliases move to newer models over time, which would mix
+/// answers of different models under one name.
+pub fn check_agent_model(backend: Backend, model: &str) -> Result<()> {
+    if model.trim().is_empty() || (backend == Backend::Claude && !model.contains('-')) {
+        return Err(anyhow!(
+            "'{model}' is not a full model id; use one such as {}",
+            backend.default_agent_model()
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClassifierConfig {
     /// Global opt-in for automatic external classification of all ingested projects.
     pub enabled: bool,
+    pub backend: Backend,
+    /// OpenRouter model; local agents have their own.
     pub model: String,
     pub endpoint: String,
     pub default_level: String,
     pub monthly_budget_usd: f64,
     pub project_monthly_budget_usd: f64,
     pub max_run_usd: f64,
+    /// Requests one run may send. Unset means no limit on OpenRouter, where the
+    /// dollar caps apply, and `DEFAULT_LOCAL_REQUESTS` on a local agent.
+    pub max_run_requests: Option<usize>,
     pub backfill_days: u32,
     /// USD per million input tokens, used for estimates only; actual cost
     /// comes from each response's `usage.cost`.
@@ -40,9 +118,13 @@ pub struct ClassifierConfig {
     pub concurrency: usize,
     pub automatic_dispatch_seconds: u64,
     pub provider: ProviderPrefs,
+    pub claude: AgentPrefs,
+    pub codex: AgentPrefs,
+    /// One local request is given up after this long.
+    pub agent_timeout_seconds: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProviderPrefs {
     pub zdr: bool,
@@ -62,12 +144,14 @@ impl Default for ClassifierConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            backend: Backend::Openrouter,
             model: DEFAULT_MODEL.into(),
             endpoint: DEFAULT_ENDPOINT.into(),
             default_level: Level::Conversation.as_str().into(),
             monthly_budget_usd: 2.0,
             project_monthly_budget_usd: 2.0,
             max_run_usd: 0.50,
+            max_run_requests: None,
             backfill_days: 56,
             input_price_per_million: 0.042,
             allow_projects: Vec::new(),
@@ -75,6 +159,9 @@ impl Default for ClassifierConfig {
             concurrency: 4,
             automatic_dispatch_seconds: 60,
             provider: ProviderPrefs::default(),
+            claude: AgentPrefs::default(),
+            codex: AgentPrefs::default(),
+            agent_timeout_seconds: 180,
         }
     }
 }
@@ -108,7 +195,76 @@ impl ClassifierConfig {
         Level::parse(&self.default_level).unwrap_or(Level::Conversation)
     }
 
+    /// The selected local agent's settings; `None` on OpenRouter.
+    pub fn active_agent(&self) -> Option<&AgentPrefs> {
+        match self.backend {
+            Backend::Openrouter => None,
+            Backend::Claude => Some(&self.claude),
+            Backend::Codex => Some(&self.codex),
+        }
+    }
+
+    pub fn active_agent_mut(&mut self) -> Option<&mut AgentPrefs> {
+        match self.backend {
+            Backend::Openrouter => None,
+            Backend::Claude => Some(&mut self.claude),
+            Backend::Codex => Some(&mut self.codex),
+        }
+    }
+
+    /// The model the selected backend is asked for.
+    pub fn active_model(&self) -> &str {
+        match self.active_agent() {
+            None => &self.model,
+            Some(agent) => agent
+                .model
+                .as_deref()
+                .unwrap_or(self.backend.default_agent_model()),
+        }
+    }
+
+    /// Who answered, as stored with each result and mixed into cache keys. The
+    /// OpenRouter form is the bare model name, so existing answers stay cached.
+    pub fn model_name(&self) -> String {
+        match self.backend {
+            Backend::Openrouter => self.model.clone(),
+            Backend::Claude => format!("claude-code/{}", self.active_model()),
+            Backend::Codex => format!("codex/{}", self.active_model()),
+        }
+    }
+
+    /// Where requests go, as stored with each run and job.
+    pub fn endpoint_name(&self) -> String {
+        match self.backend {
+            Backend::Openrouter => self.endpoint.clone(),
+            backend => format!("local:{}", backend.command()),
+        }
+    }
+
+    /// Request limit of one run: the explicit one, else the configured one,
+    /// else the local default. `None` is unlimited.
+    pub fn request_limit(&self, explicit: Option<usize>) -> Option<usize> {
+        explicit
+            .or(self.max_run_requests)
+            .or(self.backend.is_local().then_some(DEFAULT_LOCAL_REQUESTS))
+    }
+
+    pub fn parallel_requests(&self) -> usize {
+        self.concurrency.clamp(
+            1,
+            if self.backend.is_local() {
+                MAX_LOCAL_PROCESSES
+            } else {
+                16
+            },
+        )
+    }
+
+    /// OpenRouter dollars for this many input tokens; a local agent spends none.
     pub fn estimate_usd(&self, tokens: usize) -> f64 {
+        if self.backend.is_local() {
+            return 0.0;
+        }
         tokens as f64 * self.input_price_per_million / 1_000_000.0
     }
 
@@ -233,5 +389,25 @@ mod tests {
         assert!(!config.enabled);
         assert_eq!(config.model, DEFAULT_MODEL);
         assert!(config.provider.zdr && !config.provider.allow_fallbacks);
+        assert_eq!(config.backend, Backend::Openrouter);
+        assert_eq!(config.model_name(), DEFAULT_MODEL);
+        assert_eq!(config.endpoint_name(), DEFAULT_ENDPOINT);
+        assert_eq!(config.request_limit(None), None);
+    }
+
+    #[test]
+    fn local_backends_have_their_own_model_limit_and_no_dollar_cost() {
+        let mut config: ClassifierConfig =
+            serde_json::from_str(r#"{"backend":"claude","codex":{"model":"gpt-x"}}"#).unwrap();
+        assert_eq!(config.model_name(), "claude-code/claude-haiku-5-5");
+        assert_eq!(config.request_limit(None), Some(DEFAULT_LOCAL_REQUESTS));
+        assert_eq!(config.request_limit(Some(7)), Some(7));
+        assert_eq!(config.estimate_usd(1_000_000), 0.0);
+        config.backend = Backend::Codex;
+        config.max_run_requests = Some(9);
+        assert_eq!(config.model_name(), "codex/gpt-x");
+        assert_eq!(config.request_limit(None), Some(9));
+        assert!(check_agent_model(Backend::Claude, "haiku").is_err());
+        assert!(check_agent_model(Backend::Claude, "claude-haiku-5-5").is_ok());
     }
 }

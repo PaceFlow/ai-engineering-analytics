@@ -460,7 +460,7 @@ pub fn status(args: StatusArgs) -> Result<()> {
         |r| r.get(0),
     )?;
     let unresolved_events:i64=conn.query_row("SELECT COUNT(*) FROM audit_work_event a WHERE (a.subject_kind='task' AND NOT EXISTS(SELECT 1 FROM derived_work_member m JOIN work_identity i ON i.id=m.identity_id WHERE m.identity_id=a.subject_key AND i.review_reason IS NULL)) OR (a.subject_kind='pr' AND NOT EXISTS(SELECT 1 FROM pull_request_record p WHERE p.id=a.subject_key))",[],|r|r.get(0))?;
-    let result = serde_json::json!({"unresolved_lifecycle_events":unresolved_events,"schema_version":1,"generated_at":chrono::Utc::now().to_rfc3339(),"published_revision":revision,"automatic_classification":config.enabled,"classification_projects":crate::classify::automatic::status(&conn,None,&config)?,"sources":observation::coverage(&conn)?,"classification_jobs":jobs,"uncertain_work_intents":uncertain,"unresolved_work_links":unresolved,"classification_monthly_spend_usd":crate::classify::run::monthly_spend(&conn)?});
+    let result = serde_json::json!({"unresolved_lifecycle_events":unresolved_events,"schema_version":1,"generated_at":chrono::Utc::now().to_rfc3339(),"published_revision":revision,"automatic_classification":config.enabled,"classification_backend":config.backend,"classification_projects":crate::classify::automatic::status(&conn,None,&config)?,"sources":observation::coverage(&conn)?,"classification_jobs":jobs,"uncertain_work_intents":uncertain,"unresolved_work_links":unresolved,"classification_monthly_spend_usd":crate::classify::run::monthly_spend(&conn)?});
     if args.json {
         println!("{}", serde_json::to_string_pretty(&result)?);
     } else {

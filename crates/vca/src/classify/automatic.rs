@@ -1,7 +1,7 @@
 //! One global opt-in covers every ingested project, subject to policy and budgets.
 use super::{
-    client::OpenRouterClient,
-    config::{self, ClassifierConfig},
+    backend,
+    config::ClassifierConfig,
     questions::QUESTION_SET_VERSION,
     run::{self, Passes, RunOptions, SessionRef},
 };
@@ -123,9 +123,9 @@ fn candidates(conn: &Connection, repo: &str, since: &str, policy: &str) -> Resul
 fn auto_policy(config: &ClassifierConfig) -> String {
     format!(
         "{}|{}|{}|{}",
-        config.model,
+        config.model_name(),
         config.level().as_str(),
-        config.endpoint,
+        config.endpoint_name(),
         Passes::CORE.names()
     )
 }
@@ -174,10 +174,15 @@ pub fn status(
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut result = Vec::new();
-    let key_available = if config.enabled {
-        config::api_key()?.is_some()
+    let backend_blocked = if config.enabled {
+        let reason = backend::blocked_reason(config)?;
+        if config.backend.is_local() {
+            reason
+        } else {
+            reason.map(|_| "No classifier API key configured".into())
+        }
     } else {
-        false
+        None
     };
     for (repo, since, monthly_budget, max_run_usd) in rows {
         let allowed = config.project_allowed(actual_repo(&repo));
@@ -198,10 +203,8 @@ pub fn status(
                 Some("External classifier disabled".into())
             } else if !allowed {
                 Some("Excluded by classifier project policy".into())
-            } else if !key_available {
-                Some("No classifier API key configured".into())
             } else {
-                None
+                backend_blocked.clone()
             },
             spent_usd: project_spend(conn, &repo)?,
             repository_attributed: actual_repo(&repo).is_some(),
@@ -229,13 +232,10 @@ pub fn after_ingest(conn: &Connection) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     ensure_projects(conn, &config)?;
-    let Some(key) = config::api_key()? else {
-        return Ok(vec![
-            "Automatic classification pending: no OpenRouter key configured.".into(),
-        ]);
-    };
-    let client = OpenRouterClient::new(&config.endpoint, &key)?;
-    run_automatic(conn, &config, &client)
+    if let Some(reason) = backend::blocked_reason(&config)? {
+        return Ok(vec![format!("Automatic classification pending: {reason}")]);
+    }
+    run_automatic(conn, &config, backend::client(&config)?.as_ref())
 }
 
 /// Register coverage horizons and spending limits, never a separate project activation gate.
@@ -325,8 +325,9 @@ pub(crate) fn run_automatic(
         .into_iter()
         .filter(|p| p.enabled && p.pending > 0)
     {
-        if project_spend(conn, &project.repo_root)?
-            >= project_cap(conn, &project.repo_root, config.project_monthly_budget_usd)?
+        if !config.backend.is_local()
+            && project_spend(conn, &project.repo_root)?
+                >= project_cap(conn, &project.repo_root, config.project_monthly_budget_usd)?
         {
             messages.push(format!(
                 "Automatic classification pending: budget reached for {}",
@@ -367,7 +368,7 @@ pub(crate) fn run_automatic(
             .into_iter()
             .filter(|p| p.enabled && p.pending_extended > 0)
         {
-            if project.spent_usd >= project.monthly_budget {
+            if !config.backend.is_local() && project.spent_usd >= project.monthly_budget {
                 continue;
             }
             let mut queue = std::collections::VecDeque::new();
@@ -444,6 +445,7 @@ pub(crate) fn run_automatic(
         max_usd: resumable
             .map(|(_, max, spent)| (max - spent).min(config.max_run_usd))
             .unwrap_or(config.max_run_usd),
+        max_requests: config.request_limit(None),
         passes,
         dry_run: false,
         dispatch_seconds: Some(config.automatic_dispatch_seconds),
@@ -456,8 +458,14 @@ pub(crate) fn run_automatic(
             let error = summary.stopped.clone().or_else(|| {
                 (!complete).then(|| {
                     format!(
-                        "{} failed, {} invalid",
-                        summary.failed, summary.invalid_answers
+                        "{} failed, {} invalid{}",
+                        summary.failed,
+                        summary.invalid_answers,
+                        summary
+                            .last_error
+                            .as_deref()
+                            .map(|error| format!(" (last error: {error})"))
+                            .unwrap_or_default()
                     )
                 })
             });
@@ -471,11 +479,15 @@ pub(crate) fn run_automatic(
                 conn.execute("INSERT INTO classifier_auto_state VALUES(?1,?2,?3,?4,?5,?6,datetime('now')) ON CONFLICT(provider,session_id) DO UPDATE SET fingerprint=excluded.fingerprint,question_version=excluded.question_version,status=excluded.status,error=excluded.error,updated_at=excluded.updated_at",params![candidate.session.provider,candidate.session.session_id,candidate.fingerprint,QUESTION_SET_VERSION,if complete{"completed"}else{"pending"},error])?;
             }
             messages.push(format!(
-                "Automatic classification job {}: {} requests, {} cached, ${:.4}; {}",
+                "Automatic classification job {}: {} requests, {} cached, {}; {}",
                 summary.job_id.unwrap_or_default(),
                 summary.sent,
                 summary.cached,
-                summary.cost_usd,
+                if config.backend.is_local() {
+                    format!("answered by {}", config.backend.label())
+                } else {
+                    format!("${:.4}", summary.cost_usd)
+                },
                 if complete {
                     if extended {
                         "relationship and skill passes complete".to_string()

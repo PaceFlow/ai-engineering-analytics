@@ -9,6 +9,7 @@ use std::cell::Cell;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::data::{Action, Data, Loader, Query};
+use crate::classify::config::ClassifierConfig;
 use crate::classify::questions::{FEEDBACK, REQUEST_KINDS, TURN_STAGES};
 use crate::classify::run::RunSummary;
 use crate::classify::state::Level;
@@ -239,7 +240,10 @@ pub enum Popup {
     Classify {
         sessions: Vec<(String, String)>,
         level: Level,
+        /// Settings shown on the screen; they name the destination.
+        config: Box<ClassifierConfig>,
         max_usd: f64,
+        max_requests: Option<usize>,
         plan: Option<Box<RunSummary>>,
         pending: Option<&'static str>,
         error: Option<String>,
@@ -1509,13 +1513,20 @@ impl App {
                 Some("Select a session or task (or mark several with m), then press K".into());
             return;
         }
-        let level = crate::classify::config::ClassifierConfig::load()
-            .map(|config| config.level())
-            .unwrap_or(Level::Conversation);
+        let config = match ClassifierConfig::load() {
+            Ok(config) => Box::new(config),
+            Err(error) => {
+                self.message = Some(format!("Classifier settings: {error:#}"));
+                return;
+            }
+        };
+        let level = config.level();
         self.popup = Some(Popup::Classify {
             sessions: sessions.clone(),
             level,
             max_usd: 0.10,
+            max_requests: config.request_limit(None),
+            config,
             plan: None,
             pending: Some("plan"),
             error: None,
@@ -1662,7 +1673,9 @@ impl App {
             Popup::Classify {
                 sessions,
                 mut level,
+                config,
                 mut max_usd,
+                mut max_requests,
                 plan,
                 pending,
                 error,
@@ -1694,7 +1707,9 @@ impl App {
                         self.popup = Some(Popup::Classify {
                             sessions: sessions.clone(),
                             level,
+                            config,
                             max_usd,
+                            max_requests,
                             plan: None,
                             pending: Some("plan"),
                             error: None,
@@ -1702,15 +1717,28 @@ impl App {
                         self.act(Action::ClassifyPlan { sessions, level });
                     }
                     KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Char('-') if !busy => {
-                        max_usd = if key.code == KeyCode::Char('-') {
-                            (max_usd / 2.0).max(0.01)
+                        let less = key.code == KeyCode::Char('-');
+                        if config.backend.is_local() {
+                            max_requests = max_requests.map(|n| {
+                                if less {
+                                    (n / 2).max(1)
+                                } else {
+                                    (n * 2).min(5000)
+                                }
+                            });
                         } else {
-                            (max_usd * 2.0).min(5.0)
-                        };
+                            max_usd = if less {
+                                (max_usd / 2.0).max(0.01)
+                            } else {
+                                (max_usd * 2.0).min(5.0)
+                            };
+                        }
                         self.popup = Some(Popup::Classify {
                             sessions,
                             level,
+                            config,
                             max_usd,
+                            max_requests,
                             plan,
                             pending,
                             error,
@@ -1721,7 +1749,9 @@ impl App {
                         self.popup = Some(Popup::Classify {
                             sessions,
                             level,
+                            config,
                             max_usd,
+                            max_requests,
                             plan,
                             pending: Some("preview"),
                             error: None,
@@ -1732,10 +1762,13 @@ impl App {
                         });
                     }
                     KeyCode::Enter if !busy => {
+                        let model = config.model_name();
                         self.popup = Some(Popup::Classify {
                             sessions: sessions.clone(),
                             level,
+                            config,
                             max_usd,
+                            max_requests,
                             plan,
                             pending: Some("run"),
                             error: None,
@@ -1744,13 +1777,17 @@ impl App {
                             sessions,
                             level,
                             max_usd,
+                            max_requests,
+                            model,
                         });
                     }
                     _ => {
                         self.popup = Some(Popup::Classify {
                             sessions,
                             level,
+                            config,
                             max_usd,
+                            max_requests,
                             plan,
                             pending,
                             error,

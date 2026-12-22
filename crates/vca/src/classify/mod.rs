@@ -1,6 +1,9 @@
 //! Optional conversation classification: local heuristics always, and the
-//! hosted Jev classifier when the user opts in.
+//! model-based classifier (Jev on OpenRouter, or a local coding agent) when
+//! the user opts in.
+pub mod agent;
 pub mod automatic;
+pub mod backend;
 pub mod client;
 pub mod config;
 pub mod heuristic;

@@ -2817,7 +2817,9 @@ fn render_popup(frame: &mut TermFrame<'_>, app: &App, popup: &Popup, area: Rect)
         Popup::Classify {
             sessions,
             level,
+            config,
             max_usd,
+            max_requests,
             plan,
             pending,
             error,
@@ -2852,13 +2854,22 @@ fn render_popup(frame: &mut TermFrame<'_>, app: &App, popup: &Popup, area: Rect)
                             plan.cached, plan.excluded_projects
                         )),
                     ]));
+                    let requests = max_requests.map(|n| format!("{n} requests"));
+                    let caps = if config.backend.is_local() {
+                        format!("run cap {}", requests.unwrap_or_default())
+                    } else {
+                        format!(
+                            "~${:.4} · run cap ${max_usd:.2}{}",
+                            plan.est_usd,
+                            requests.map(|n| format!(", {n}")).unwrap_or_default()
+                        )
+                    };
                     lines.push(Line::from(vec![
                         Span::styled(" Estimate   ", Style::default().fg(CY)),
                         text(format!(
-                            "~{} input tokens · ~${:.4} · run cap ${:.2} · redactions {}",
+                            "{} requests · ~{} input tokens · {caps} · redactions {}",
+                            plan.requests,
                             crate::explore::format::tokens(plan.est_tokens as i64),
-                            plan.est_usd,
-                            max_usd,
                             plan.redactions
                         )),
                     ]));
@@ -2888,7 +2899,10 @@ fn render_popup(frame: &mut TermFrame<'_>, app: &App, popup: &Popup, area: Rect)
             )));
             lines.push(Line::raw(""));
             lines.push(Line::from(Span::styled(
-                " Sent to OpenRouter → TypeSafe Jev (typesafe/jev-1.13) with zdr=true and fallbacks off.",
+                format!(
+                    " Sent to {}.",
+                    crate::classify::backend::destination(config)
+                ),
                 Style::default().fg(AM),
             )));
             if *pending == Some("run") {
@@ -2905,7 +2919,14 @@ fn render_popup(frame: &mut TermFrame<'_>, app: &App, popup: &Popup, area: Rect)
             }
             frame.render_widget(
                 Paragraph::new(lines).wrap(Wrap { trim: false }).block(panel_block(
-                    "Classify with Jev · ←→ content level · +/- cap · p preview · Enter send · Esc cancel",
+                    &format!(
+                        "Classify with {} · ←→ content level · +/- cap · p preview · Enter send · Esc cancel",
+                        if config.backend.is_local() {
+                            config.backend.label()
+                        } else {
+                            "Jev"
+                        }
+                    ),
                     true,
                 )),
                 rect,
@@ -2952,7 +2973,7 @@ const HELP: [(&str, &str); 26] = [
     ),
     (
         "K",
-        "classify the selected or marked sessions with Jev (shows cost first)",
+        "classify the selected or marked sessions (shows destination and cost first)",
     ),
     ("R", "reload"),
     ("q", "quit"),

@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use crate::classify::client::OpenRouterClient;
+use crate::classify::backend;
 use crate::classify::config::ClassifierConfig;
 use crate::classify::overrides;
 use crate::classify::run::{self as classify_run, Passes, RunOptions, RunSummary, SessionRef};
@@ -94,6 +94,9 @@ pub enum Action {
         sessions: Vec<(String, String)>,
         level: Level,
         max_usd: f64,
+        max_requests: Option<usize>,
+        /// `ClassifierConfig::model_name` the user agreed to send to.
+        model: String,
     },
 }
 
@@ -396,25 +399,27 @@ fn act(conn: &Connection, action: &Action) -> Result<Data> {
             sessions,
             level,
             max_usd,
+            max_requests,
+            model,
         } => {
             let config = ClassifierConfig::load()?;
-            let Some(key) = crate::classify::config::api_key()? else {
-                anyhow::bail!(
-                    "No OpenRouter key: set {} or run `vca classify key set`",
-                    crate::classify::config::KEY_ENV
-                );
-            };
+            // The consent screen named a destination; do not send anywhere else.
+            anyhow::ensure!(
+                config.model_name() == *model,
+                "The classifier settings changed; close this window and press K again"
+            );
+            let client = backend::client(&config)?;
             let refs = session_refs(conn, sessions)?;
-            let client = OpenRouterClient::new(&config.endpoint, &key)?;
             let options = RunOptions {
                 level: *level,
                 max_usd: *max_usd,
+                max_requests: *max_requests,
                 passes: Passes::ALL,
                 dry_run: false,
                 dispatch_seconds: None,
                 job_id: None,
             };
-            let summary = classify_run::run(conn, &client, &config, &refs, &options)?;
+            let summary = classify_run::run(conn, client.as_ref(), &config, &refs, &options)?;
             let mut text = format!(
                 "Classified: {} sent, {} cached, {} failed · ${:.5} · {} sessions split",
                 summary.sent, summary.cached, summary.failed, summary.cost_usd, summary.tasks_split
