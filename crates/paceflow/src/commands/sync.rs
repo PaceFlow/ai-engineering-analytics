@@ -197,7 +197,7 @@ fn ensure_working_sync_config() -> Result<()> {
     })?;
     check_sync_api(&config).map_err(|err| {
         anyhow!(
-            "Sync is configured but PaceFlow did not accept it: {err}\n\
+            "Sync is configured but the check against PaceFlow failed: {err}\n\
              Run `paceflow sync config` (type `update`), then `paceflow sync schedule install` again."
         )
     })

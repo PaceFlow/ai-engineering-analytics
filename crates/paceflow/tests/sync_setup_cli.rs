@@ -166,7 +166,10 @@ fn schedule_install_refuses_when_the_token_is_rejected() {
         .get_output()
         .clone();
     let message = stderr(&output);
-    assert!(message.contains("did not accept"), "{message}");
+    assert!(
+        message.contains("check against PaceFlow failed"),
+        "{message}"
+    );
     assert_no_schedule_written(home.path());
 }
 
