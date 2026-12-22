@@ -554,9 +554,10 @@ fn append_log(path: &Path, message: &str) -> Result<()> {
 }
 
 /// Runs one step of a scheduled pass. From a terminal (`paceflow sync schedule
-/// run` by hand) the output goes straight to the screen. Under launchd,
-/// systemd, cron or Task Scheduler it goes to the schedule log, one
-/// timestamped line at a time, so the log shows when each step said what.
+/// run` by hand) the output goes straight to the screen. Otherwise (launchd,
+/// systemd, cron, Task Scheduler, an agent's shell) it is passed through and
+/// also copied to the schedule log, one timestamped line at a time, so the log
+/// shows when each step said what.
 fn run_paceflow_command<const N: usize>(step: &str, args: [&str; N]) -> Result<()> {
     use std::io::IsTerminal;
     let exe = env::current_exe().context("failed to locate current paceflow executable")?;
@@ -595,17 +596,22 @@ fn run_with_timestamped_log(
         .stderr(Stdio::piped())
         .spawn()
         .context("failed to run paceflow scheduled command")?;
-    let readers: Vec<(Box<dyn std::io::Read + Send>, String)> = [
+    // Each line goes to the log with a timestamp and also, unchanged, to this
+    // process's stdout or stderr, so a caller (an agent, a test, launchd's
+    // out/err files) still sees the step's own output.
+    let readers: Vec<(Box<dyn std::io::Read + Send>, String, bool)> = [
         child.stdout.take().map(|out| {
             (
                 Box::new(out) as Box<dyn std::io::Read + Send>,
                 step.to_string(),
+                false,
             )
         }),
         child.stderr.take().map(|err| {
             (
                 Box::new(err) as Box<dyn std::io::Read + Send>,
                 format!("{step} stderr"),
+                true,
             )
         }),
     ]
@@ -614,12 +620,17 @@ fn run_with_timestamped_log(
     .collect();
     let threads: Vec<_> = readers
         .into_iter()
-        .map(|(reader, tag)| {
+        .map(|(reader, tag, is_stderr)| {
             let log = Arc::clone(&log);
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(reader);
                 let mut line = Vec::new();
                 while reader.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
+                    if is_stderr {
+                        let _ = std::io::stderr().write_all(&line);
+                    } else {
+                        let _ = std::io::stdout().write_all(&line);
+                    }
                     let text = String::from_utf8_lossy(&line);
                     let text = text.trim_end_matches(['\r', '\n']);
                     if !text.trim().is_empty()
