@@ -344,6 +344,9 @@ pub enum ClassifyCommands {
         /// Requests one run may send, on any backend
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         max_requests: Option<u32>,
+        /// Requests one scheduled background sync (`paceflow sync schedule run`) may send [default: 20]
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        scheduled_max_requests: Option<u32>,
         /// Default content level
         #[arg(long)]
         level: Option<String>,
@@ -578,6 +581,10 @@ pub struct IngestArgs {
     /// Do not download LiteLLM model prices; use the cached or bundled copy
     #[arg(long)]
     pub offline_pricing: bool,
+    /// Skip the automatic classification that normally follows ingest. The
+    /// scheduled sync uses this and classifies in its own capped step.
+    #[arg(long, hide = true)]
+    pub no_auto_classify: bool,
 }
 
 #[derive(Args, Debug, Clone)]

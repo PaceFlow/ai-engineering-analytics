@@ -266,13 +266,15 @@ pub fn run_for(verbose: bool, args: IngestArgs, context: crate::app::AppContext)
         }
         Err(error) => eprintln!("PR/deployment collection pending: {error}"),
     }
-    match crate::classify::automatic::after_ingest(&db) {
-        Ok(messages) => {
-            for message in messages {
-                println!("{message}");
+    if !args.no_auto_classify {
+        match crate::classify::automatic::after_ingest(&db) {
+            Ok(messages) => {
+                for message in messages {
+                    println!("{message}");
+                }
             }
+            Err(error) => eprintln!("Automatic classification pending: {error}"),
         }
-        Err(error) => eprintln!("Automatic classification pending: {error}"),
     }
     progress.finish();
     report_accounting_correction(&db, accounting_before)?;

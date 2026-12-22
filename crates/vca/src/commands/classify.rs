@@ -97,6 +97,7 @@ pub fn run(args: ClassifyArgs, _context: AppContext) -> Result<()> {
             agent_model,
             agent_path,
             max_requests,
+            scheduled_max_requests,
             level,
             monthly_budget,
             allow_project,
@@ -129,6 +130,9 @@ pub fn run(args: ClassifyArgs, _context: AppContext) -> Result<()> {
             }
             if let Some(limit) = max_requests {
                 config.max_run_requests = Some(limit as usize);
+            }
+            if let Some(limit) = scheduled_max_requests {
+                config.scheduled_max_requests = limit as usize;
             }
             if let Some(level) = level {
                 config.default_level = parse_level(&level)?.as_str().into();
