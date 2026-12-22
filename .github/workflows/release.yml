@@ -55,6 +55,12 @@ jobs:
             target: aarch64-apple-darwin
             ext: tar.gz
             binary_ext: ""
+          # Intel Macs: people without Rust get a prebuilt binary instead of a
+          # multi-minute `cargo install`. Built natively on an Intel runner.
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            ext: tar.gz
+            binary_ext: ""
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -131,7 +137,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-15]
+        os: [ubuntu-24.04, windows-2022, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable

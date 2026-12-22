@@ -113,6 +113,7 @@ Supported release targets:
 | Windows x86_64 | `vca-x86_64-pc-windows-msvc.zip` |
 | Linux x86_64 (glibc) | `vca-x86_64-unknown-linux-gnu.tar.gz` |
 | macOS Apple Silicon | `vca-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `vca-x86_64-apple-darwin.tar.gz` |
 
 See [installation guide](https://github.com/PaceFlow/ai-engineering-analytics/blob/main/packaging/INSTALL.md) for platform-specific install commands, macOS Gatekeeper notes, and optional path overrides.
 
