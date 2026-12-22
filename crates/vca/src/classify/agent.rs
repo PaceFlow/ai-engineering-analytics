@@ -827,11 +827,15 @@ cat > "$d/stdin"; pwd > "$d/cwd"; ls -A > "$d/files"; env > "$d/env"
 
     /// A user Codex home full of things the classifier must not see, made the
     /// `CODEX_HOME` for the test. Hold the guards for the test's duration.
+    ///
+    /// The variable comes first so it is restored before the lock is released:
+    /// tuple fields drop in order, and the other way round the old
+    /// `CODEX_HOME` came back while the next test was already running.
     fn user_codex_home(
         home: &Path,
     ) -> (
-        std::sync::MutexGuard<'static, ()>,
         crate::test_support::ScopedEnvVar,
+        crate::test_support::EnvLock,
     ) {
         let lock = crate::test_support::lock_env();
         let real = home.join("user-codex");
@@ -846,8 +850,8 @@ cat > "$d/stdin"; pwd > "$d/cwd"; ls -A > "$d/files"; env > "$d/env"
             std::fs::write(real.join(name), text).unwrap();
         }
         (
-            lock,
             crate::test_support::ScopedEnvVar::set("CODEX_HOME", real),
+            lock,
         )
     }
 
