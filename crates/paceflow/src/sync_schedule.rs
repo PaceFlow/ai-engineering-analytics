@@ -43,6 +43,9 @@ pub trait ScheduleBackend {
     fn state(&self) -> Result<ScheduleState>;
     fn install(&mut self, expected: &ScheduleDefinition) -> Result<()>;
     fn uninstall(&mut self) -> Result<()>;
+    /// Starts one scheduled run in the background right after an install, so
+    /// the first upload does not wait for the 6-hour interval.
+    fn start_now(&mut self, expected: &ScheduleDefinition) -> Result<()>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +85,7 @@ pub fn install_or_update_schedule(
     match backend.state()? {
         ScheduleState::Missing => {
             backend.install(&expected)?;
+            start_first_run(backend, &expected);
             Ok(ScheduleInstallOutcome::Installed)
         }
         ScheduleState::Installed(current) if current == expected => {
@@ -89,11 +93,22 @@ pub fn install_or_update_schedule(
         }
         ScheduleState::Installed(_) => {
             backend.install(&expected)?;
+            start_first_run(backend, &expected);
             Ok(ScheduleInstallOutcome::Updated)
         }
         ScheduleState::NonPaceflowArtifact => {
             anyhow::bail!("refusing to modify non-Paceflow sync schedule")
         }
+    }
+}
+
+/// A failed kick-off is not a failed install: the schedule still runs at the
+/// next interval, so only warn.
+fn start_first_run(backend: &mut dyn ScheduleBackend, expected: &ScheduleDefinition) {
+    if let Err(err) = backend.start_now(expected) {
+        eprintln!(
+            "Warning: could not start the first scheduled sync now ({err}); it runs at the next interval. Run `paceflow sync schedule run` to sync now."
+        );
     }
 }
 
@@ -160,7 +175,7 @@ pub struct CommandScheduledJobRunner;
 
 impl ScheduledJobRunner for CommandScheduledJobRunner {
     fn ingest(&mut self) -> Result<()> {
-        run_paceflow_command(["ingest", "--no-auto-classify"])
+        run_paceflow_command("ingest", ["ingest", "--no-auto-classify"])
     }
 
     fn classify(&mut self) -> Result<Option<ScheduledReport>> {
@@ -174,7 +189,7 @@ impl ScheduledJobRunner for CommandScheduledJobRunner {
     }
 
     fn push_all_projects(&mut self) -> Result<()> {
-        run_paceflow_command(["sync", "push", "--all-projects"])
+        run_paceflow_command("push", ["sync", "push", "--all-projects"])
     }
 }
 
@@ -538,17 +553,90 @@ fn append_log(path: &Path, message: &str) -> Result<()> {
     Ok(())
 }
 
-fn run_paceflow_command<const N: usize>(args: [&str; N]) -> Result<()> {
+/// Runs one step of a scheduled pass. From a terminal (`paceflow sync schedule
+/// run` by hand) the output goes straight to the screen. Under launchd,
+/// systemd, cron or Task Scheduler it goes to the schedule log, one
+/// timestamped line at a time, so the log shows when each step said what.
+fn run_paceflow_command<const N: usize>(step: &str, args: [&str; N]) -> Result<()> {
+    use std::io::IsTerminal;
     let exe = env::current_exe().context("failed to locate current paceflow executable")?;
-    let status = Command::new(exe)
-        .args(args)
-        .stdin(Stdio::null())
-        .status()
-        .context("failed to run paceflow scheduled command")?;
+    let mut command = Command::new(exe);
+    command.args(args).stdin(Stdio::null());
+    let status = if std::io::stdout().is_terminal() {
+        command
+            .status()
+            .context("failed to run paceflow scheduled command")?
+    } else {
+        let log_path = ScheduleRuntimePaths::new()?.log_path;
+        run_with_timestamped_log(command, step, &log_path)?
+    };
     if !status.success() {
-        bail!("paceflow scheduled command failed with {status}");
+        bail!("paceflow {step} failed with {status}");
     }
     Ok(())
+}
+
+fn run_with_timestamped_log(
+    mut command: Command,
+    step: &str,
+    log_path: &Path,
+) -> Result<std::process::ExitStatus> {
+    use std::io::{BufRead, BufReader};
+    use std::sync::{Arc, Mutex};
+
+    let log = Arc::new(Mutex::new(
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path)?,
+    ));
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("failed to run paceflow scheduled command")?;
+    let readers: Vec<(Box<dyn std::io::Read + Send>, String)> = [
+        child.stdout.take().map(|out| {
+            (
+                Box::new(out) as Box<dyn std::io::Read + Send>,
+                step.to_string(),
+            )
+        }),
+        child.stderr.take().map(|err| {
+            (
+                Box::new(err) as Box<dyn std::io::Read + Send>,
+                format!("{step} stderr"),
+            )
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let threads: Vec<_> = readers
+        .into_iter()
+        .map(|(reader, tag)| {
+            let log = Arc::clone(&log);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(reader);
+                let mut line = Vec::new();
+                while reader.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
+                    let text = String::from_utf8_lossy(&line);
+                    let text = text.trim_end_matches(['\r', '\n']);
+                    if !text.trim().is_empty()
+                        && let Ok(mut file) = log.lock()
+                    {
+                        let _ = writeln!(file, "[{}] [{tag}] {text}", now_rfc3339());
+                    }
+                    line.clear();
+                }
+            })
+        })
+        .collect();
+    let status = child.wait()?;
+    for thread in threads {
+        let _ = thread.join();
+    }
+    Ok(status)
 }
 
 fn paceflow_home_dir() -> Result<PathBuf> {
@@ -634,6 +722,12 @@ impl ScheduleBackend for LaunchdBackend {
             .status();
         remove_if_exists(&path)
     }
+
+    fn start_now(&mut self, _expected: &ScheduleDefinition) -> Result<()> {
+        // The plist sets RunAtLoad, so the `launchctl load` in `install` already
+        // started the first run.
+        Ok(())
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -709,6 +803,10 @@ impl ScheduleBackend for SystemdBackend {
         let _ = run_systemctl(["daemon-reload"]);
         Ok(())
     }
+
+    fn start_now(&mut self, _expected: &ScheduleDefinition) -> Result<()> {
+        run_systemctl(["start", "--no-block", LINUX_SYSTEMD_SERVICE])
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -753,6 +851,19 @@ impl ScheduleBackend for CronBackend {
     fn uninstall(&mut self) -> Result<()> {
         let crontab = read_crontab().unwrap_or_default();
         write_crontab(&remove_managed_cron_block(&crontab))
+    }
+
+    fn start_now(&mut self, expected: &ScheduleDefinition) -> Result<()> {
+        // cron has no "run now"; start the same command detached. The schedule
+        // lock keeps it from overlapping a cron-started run.
+        Command::new(&expected.exe)
+            .args(&expected.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("failed to start paceflow sync schedule run")?;
+        Ok(())
     }
 }
 
@@ -839,6 +950,18 @@ impl ScheduleBackend for WindowsTaskBackend {
         }
         Ok(())
     }
+
+    fn start_now(&mut self, _expected: &ScheduleDefinition) -> Result<()> {
+        let status = Command::new("schtasks")
+            .args(["/Run", "/TN", WINDOWS_TASK_NAME])
+            .stdout(Stdio::null())
+            .status()
+            .context("failed to run schtasks /Run")?;
+        if !status.success() {
+            bail!("schtasks /Run failed");
+        }
+        Ok(())
+    }
 }
 
 #[cfg(any(target_os = "macos", all(unix, not(target_os = "macos"))))]
@@ -863,11 +986,18 @@ fn read_managed_file_state(
 fn parse_launchd_definition(contents: &str) -> ScheduleDefinition {
     let (exe, args) =
         split_exe_and_args(parse_launchd_program_arguments(contents).unwrap_or_default());
+    // Plists written before RunAtLoad waited 6 hours for their first run. Report
+    // them with no interval so `install` sees a stale definition and rewrites them.
+    let interval_seconds = if contents.contains(LAUNCHD_RUN_AT_LOAD) {
+        parse_launchd_start_interval(contents).unwrap_or(0)
+    } else {
+        0
+    };
     ScheduleDefinition {
         backend: ScheduleBackendKind::MacOsLaunchd,
         exe,
         args,
-        interval_seconds: parse_launchd_start_interval(contents).unwrap_or(0),
+        interval_seconds,
     }
 }
 
@@ -1212,6 +1342,9 @@ fn shell_tokenize(input: &str) -> Vec<String> {
 }
 
 #[cfg(target_os = "macos")]
+const LAUNCHD_RUN_AT_LOAD: &str = "<key>RunAtLoad</key><true/>";
+
+#[cfg(target_os = "macos")]
 fn launchd_plist(expected: &ScheduleDefinition) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1225,6 +1358,7 @@ fn launchd_plist(expected: &ScheduleDefinition) -> String {
 {}
     </array>
     <key>StartInterval</key><integer>{}</integer>
+    {LAUNCHD_RUN_AT_LOAD}
     <key>StandardOutPath</key><string>{}/.paceflow/logs/sync-schedule.out.log</string>
     <key>StandardErrorPath</key><string>{}/.paceflow/logs/sync-schedule.err.log</string>
     <key>Comment</key><string>PACEFLOW_MANAGED_SYNC_SCHEDULE; {}</string>
@@ -1512,6 +1646,8 @@ mod tests {
         state: ScheduleState,
         installs: Vec<ScheduleDefinition>,
         uninstall_count: usize,
+        start_count: usize,
+        fail_start: bool,
     }
 
     #[cfg(unix)]
@@ -1526,6 +1662,8 @@ mod tests {
                 state,
                 installs: Vec::new(),
                 uninstall_count: 0,
+                start_count: 0,
+                fail_start: false,
             }
         }
     }
@@ -1550,6 +1688,14 @@ mod tests {
             self.uninstall_count += 1;
             Ok(())
         }
+
+        fn start_now(&mut self, _expected: &ScheduleDefinition) -> Result<()> {
+            self.start_count += 1;
+            if self.fail_start {
+                bail!("start refused");
+            }
+            Ok(())
+        }
     }
 
     #[test]
@@ -1563,6 +1709,23 @@ mod tests {
             backend.installs,
             vec![expected_definition(ScheduleBackendKind::LinuxSystemd)?]
         );
+        assert_eq!(
+            backend.start_count, 1,
+            "first run starts right after install"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_first_run_kickoff_does_not_fail_the_install() -> Result<()> {
+        let mut backend = FakeBackend::new(ScheduleState::Missing);
+        backend.fail_start = true;
+
+        let outcome = install_or_update_schedule(&mut backend)?;
+
+        assert_eq!(outcome, ScheduleInstallOutcome::Installed);
+        assert_eq!(backend.installs.len(), 1);
+        assert_eq!(backend.start_count, 1);
         Ok(())
     }
 
@@ -1575,6 +1738,10 @@ mod tests {
 
         assert_eq!(outcome, ScheduleInstallOutcome::AlreadyInstalled);
         assert!(backend.installs.is_empty());
+        assert_eq!(
+            backend.start_count, 0,
+            "a repeat install does not start a run"
+        );
         Ok(())
     }
 
@@ -1588,6 +1755,7 @@ mod tests {
 
         assert_eq!(outcome, ScheduleInstallOutcome::Updated);
         assert_eq!(backend.installs, vec![expected_definition(backend.kind)?]);
+        assert_eq!(backend.start_count, 1);
         Ok(())
     }
 
@@ -1701,6 +1869,47 @@ mod tests {
         let parsed = parse_launchd_definition(&plist);
 
         assert_eq!(parsed, original);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launchd_plist_runs_at_load_and_older_plists_count_as_stale() {
+        let expected = expected_definition_with_exe(ScheduleBackendKind::MacOsLaunchd, fake_exe());
+        let plist = launchd_plist(&expected);
+        assert!(plist.contains("<key>RunAtLoad</key><true/>"));
+
+        let without_run_at_load = plist.replace(LAUNCHD_RUN_AT_LOAD, "");
+        assert_ne!(parse_launchd_definition(&without_run_at_load), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scheduled_step_output_goes_to_the_log_with_timestamps() -> Result<()> {
+        let tempdir = tempdir()?;
+        let log_path = tempdir.path().join("sync-schedule.log");
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            "echo 'Stage: Sessions'; echo 'pricing: offline' >&2; exit 3",
+        ]);
+
+        let status = run_with_timestamped_log(command, "ingest", &log_path)?;
+
+        assert_eq!(status.code(), Some(3));
+        let log = fs::read_to_string(&log_path)?;
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        for line in &lines {
+            let stamp = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once(']'))
+                .map(|(stamp, _)| stamp)
+                .expect("timestamp prefix");
+            chrono::DateTime::parse_from_rfc3339(stamp).expect("RFC 3339 timestamp");
+        }
+        assert!(log.contains("[ingest] Stage: Sessions"));
+        assert!(log.contains("[ingest stderr] pricing: offline"));
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]

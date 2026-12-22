@@ -523,6 +523,10 @@ mod tests {
             self.state = ScheduleState::Missing;
             Ok(())
         }
+
+        fn start_now(&mut self, _expected: &ScheduleDefinition) -> Result<()> {
+            Ok(())
+        }
     }
 
     fn save_valid_sync_config() -> Result<()> {
