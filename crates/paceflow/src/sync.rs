@@ -407,6 +407,11 @@ pub fn collect_sync_events(conn: &Connection, scope: &SyncScope) -> Result<Vec<L
     collect_task_commit_events(conn, scope, &mut events)?;
     collect_task_session_events(conn, scope, &mut events)?;
     collect_commit_pr_outcome_events(conn, scope, &mut events)?;
+    // Goals are derived from many tables; a problem there must not hold back
+    // the other events.
+    if let Err(err) = collect_goal_outcome_events(conn, scope, &mut events) {
+        eprintln!("Goal outcomes left out of this sync: {err:#}");
+    }
     Ok(events)
 }
 
@@ -1046,6 +1051,103 @@ fn collect_commit_pr_outcome_events(
         ))
     })?;
     append_query_rows(rows, output)
+}
+
+/// One event per goal: how it ended (completed, abandoned, open) and whether
+/// the goal classifier or a heuristic decided it. Goal titles and other
+/// conversation text are never sent.
+fn collect_goal_outcome_events(
+    conn: &Connection,
+    scope: &SyncScope,
+    output: &mut Vec<LocalSyncEvent>,
+) -> Result<()> {
+    let mut owner = conn.prepare(
+        "SELECT repo_key, repo_root, member_email, device_id
+         FROM event_session_quality
+         WHERE provider = ?1 AND session_id = ?2 AND repo_key IS NOT NULL AND repo_key != ''
+         LIMIT 1",
+    )?;
+    let time = |ms: Option<i64>| {
+        ms.and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    };
+    for goal in vca::insights::work::items(conn)? {
+        let mut found = None;
+        for member in &goal.members {
+            found = owner
+                .query_row(
+                    params![member.task.provider, member.task.session_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            if found.is_some() {
+                break;
+            }
+        }
+        let Some((repo_key, repo_root, member_email, device_id)) = found else {
+            continue;
+        };
+        if scope
+            .repo_root
+            .as_deref()
+            .is_some_and(|root| repo_root.as_deref() != Some(root))
+        {
+            continue;
+        }
+        let Some(started_at) = time(goal.started_at) else {
+            continue;
+        };
+        let last = goal.members.last().map(|member| &member.task);
+        let sessions = goal
+            .members
+            .iter()
+            .map(|member| (&member.task.provider, &member.task.session_id))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|(provider, session_id)| json!({"provider": provider, "session_id": session_id}))
+            .collect::<Vec<_>>();
+        output.push(build_local_sync_event(
+            "event_goal_outcome",
+            format!(
+                "{}|{}|{}",
+                repo_key,
+                stable_key_part(Some(member_email.clone())),
+                goal.id
+            ),
+            Some(repo_key),
+            Some(member_email),
+            device_id,
+            Some(started_at.clone()),
+            json!({
+                "goal_id": goal.id,
+                "state": goal.state,
+                "verified_flag": i64::from(goal.verified),
+                "outcome": last.and_then(|task| task.outcome.clone()),
+                "outcome_source": last.and_then(|task| task.outcome_source.clone()),
+                "completion_source": goal.completions.last().map(|c| c.source.clone()),
+                "intent": goal.intent,
+                "intent_source": goal.intent_source,
+                "work_kind": goal.work_kind,
+                "work_kind_source": goal.work_kind_source,
+                "started_at": started_at,
+                "completed_at": time(goal.completed_at),
+                "last_activity_at": time(goal.last_activity_at),
+                "conversation_count": goal.conversations,
+                "attempt_count": goal.attempts,
+                "correction_count": goal.corrections,
+                "reopen_count": goal.reopens.len(),
+                "sessions": sessions,
+            }),
+        ));
+    }
+    Ok(())
 }
 
 fn append_query_rows<T>(
@@ -1831,5 +1933,83 @@ mod tests {
             Some("2026-01-16T00:00:00Z".to_string()),
             json!({"commit_sha": commit_sha}),
         )
+    }
+
+    fn store_goal_session(conn: &Connection, id: &str, repo_root: &str) -> Result<()> {
+        use vca::db::session_store::{MessageRecord, SessionRecord};
+        let start = (chrono::Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
+        let end = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+        let mut session = SessionRecord::new("codex", id);
+        session.started_at = Some(start.clone());
+        session.ended_at = Some(end.clone());
+        session.messages = vec![
+            MessageRecord {
+                key: format!("{id}-q"),
+                ts: Some(start.clone()),
+                role: "user".into(),
+                text: "Fix the secret parser crash".into(),
+                is_compaction_summary: false,
+            },
+            MessageRecord {
+                key: format!("{id}-a"),
+                ts: Some(end),
+                role: "assistant".into(),
+                text: "Fixed it".into(),
+                is_compaction_summary: false,
+            },
+        ];
+        vca::db::session_store::store_session_record(conn, &session)?;
+        vca::db::session_store::refresh_session_roots(conn)?;
+        vca::insights::refresh(conn)?;
+        conn.execute(
+            "INSERT INTO event_session_quality (provider, session_id, repo_root, repo_key, member_email, device_id, started_at)
+             VALUES ('codex', ?1, ?2, 'github.com/acme/app', 'dev@example.com', 'device-1', ?3)",
+            params![id, repo_root, start],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn goal_outcomes_are_synced_without_conversation_text() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        init_app_schema(&conn)?;
+        store_goal_session(&conn, "goal-session", "/work/app")?;
+
+        let events = collect_sync_events(&conn, &SyncScope { repo_root: None })?;
+        let goals = events
+            .iter()
+            .filter(|event| event.event_type == "event_goal_outcome")
+            .collect::<Vec<_>>();
+        assert_eq!(goals.len(), 1, "{events:#?}");
+        let goal = goals[0];
+        assert_eq!(goal.repo_key.as_deref(), Some("github.com/acme/app"));
+        assert_eq!(goal.member_email.as_deref(), Some("dev@example.com"));
+        assert_eq!(goal.device_id.as_deref(), Some("device-1"));
+        assert!(goal.occurred_at.is_some());
+        let goal_id = goal.payload["goal_id"].as_str().expect("goal id");
+        assert_eq!(
+            goal.event_key,
+            format!("github.com/acme/app|dev@example.com|{goal_id}")
+        );
+        assert!(goal.payload["state"].is_string(), "{}", goal.payload);
+        assert_eq!(
+            goal.payload["sessions"],
+            json!([{"provider": "codex", "session_id": "goal-session"}])
+        );
+        let text = goal.payload.to_string();
+        assert!(!text.contains("secret parser"), "{text}");
+
+        let other = collect_sync_events(
+            &conn,
+            &SyncScope {
+                repo_root: Some("/work/other".into()),
+            },
+        )?;
+        assert!(
+            other
+                .iter()
+                .all(|event| event.event_type != "event_goal_outcome")
+        );
+        Ok(())
     }
 }
