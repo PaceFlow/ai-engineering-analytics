@@ -28,6 +28,8 @@ paceflow hooks install
 
 Each scheduled run (`paceflow sync schedule run`) ingests, then runs the goal checker if it is on, then pushes. The goal checker is the VCA classifier (`paceflow classify`); it is off until you run `paceflow classify auto enable`, and with it off the schedule only ingests and pushes. With it on, a scheduled run sends at most 20 requests (`paceflow classify config --scheduled-max-requests N`), so a Claude Code or Codex subscription is not drained. A usage limit, a lost login or any other classify failure ends only the classify step; the push still runs. `paceflow sync status` and `paceflow sync schedule status` show the setting and the last scheduled classify result. Goal outcomes are uploaded as `event_goal_outcome` events: state, outcome and its source, intent and work kind labels, timestamps and counts, never goal titles or conversation text.
 
+`paceflow sync config` asks for the setup URL shown in Paceflow under Settings > Credentials > Person CLI Sync, your email and an emailed code. The API URL comes from the setup URL; with a bare organization ID it defaults to `https://app.paceflow.io`. Use `--base-url` (or `PACEFLOW_SYNC_BASE_URL`) for staging or a local backend. `paceflow sync status` exits non-zero when sync is not configured or the token is rejected. `paceflow sync schedule install` refuses until sync works, then starts the first run right away. Once sync is configured, the pre-commit hook from `paceflow hooks install` also installs the schedule on its first commit.
+
 Synchronization is optional until configured. Backend credentials, schedule files, logs, and hook identifiers retain their `~/.paceflow` locations and `PACEFLOW_SYNC_*` overrides. Schedules and hooks continue invoking `paceflow`.
 
 Provider and GitHub overrides use `PACEFLOW_*` first, then the corresponding shared `VCA_*` variable. VCA itself uses only `VCA_*` provider and GitHub overrides. Both applications use the analytics-home precedence described below.
@@ -131,6 +133,7 @@ Supported release targets:
 | Windows x86_64 | `paceflow-x86_64-pc-windows-msvc.zip` |
 | Linux x86_64 (glibc) | `paceflow-x86_64-unknown-linux-gnu.tar.gz` |
 | macOS Apple Silicon | `paceflow-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `paceflow-x86_64-apple-darwin.tar.gz` |
 
 See [installation guide](https://github.com/PaceFlow/ai-engineering-analytics/blob/main/packaging/INSTALL.md) for platform-specific install commands, macOS Gatekeeper notes, and optional path overrides.
 

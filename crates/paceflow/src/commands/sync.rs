@@ -1,15 +1,18 @@
 use anyhow::{Result, anyhow, bail};
 use std::io::{self, Write};
 
-use crate::cli::{SyncArgs, SyncCommands, SyncPushArgs, SyncScheduleCommands, SyncStatusArgs};
+use crate::cli::{
+    SyncArgs, SyncCommands, SyncConfigArgs, SyncPushArgs, SyncScheduleCommands, SyncStatusArgs,
+};
 use crate::db;
 use crate::event_identity;
 use crate::sync::{
-    SavedSyncConfig, SyncApiClient, SyncConfigSource, delete_saved_sync_config,
-    grouped_event_counts, last_sync_run_state, load_saved_sync_config, make_push_request,
-    mark_synced_events, normalized_base_url, partition_eligible_sync_events, pending_sync_events,
-    reset_local_sync_state, resolve_sync_scope, resolved_sync_config, save_sync_config,
-    skipped_events_by_repo, sync_env_fallback_keys,
+    ResolvedSyncConfig, SYNC_BASE_URL_ENV_VAR, SavedSyncConfig, SyncApiClient, SyncConfigSource,
+    delete_saved_sync_config, grouped_event_counts, is_sync_auth_rejection, last_sync_run_state,
+    load_saved_sync_config, make_push_request, mark_synced_events, normalized_base_url,
+    partition_eligible_sync_events, pending_sync_events, reset_local_sync_state,
+    resolve_sync_scope, resolved_sync_config, save_sync_config, skipped_events_by_repo,
+    sync_env_fallback_keys,
 };
 use crate::sync_schedule::{
     ScheduleInstallOutcome, ScheduleLockState, ScheduleRunInfo, ScheduleState, current_backend,
@@ -19,11 +22,15 @@ use crate::sync_schedule::{
 
 use vca::classify::config::ClassifierConfig;
 
-const DEFAULT_SYNC_API_BASE_URL: &str = "http://localhost:8443";
+/// Production PaceFlow API. The web app and the API share this origin.
+/// Local development passes `--base-url` or sets `PACEFLOW_SYNC_BASE_URL`.
+pub const DEFAULT_SYNC_API_BASE_URL: &str = "https://app.paceflow.io";
+
+const NOT_CONFIGURED_MESSAGE: &str = "Sync is not configured. Run `paceflow sync config` first.";
 
 pub fn run(args: SyncArgs) -> Result<()> {
     match args.command {
-        SyncCommands::Config => run_config(),
+        SyncCommands::Config(args) => run_config(args),
         SyncCommands::Push(args) => run_push(args),
         SyncCommands::Status(args) => run_status(args),
         SyncCommands::Schedule(args) => run_schedule(args.command),
@@ -31,16 +38,16 @@ pub fn run(args: SyncArgs) -> Result<()> {
     }
 }
 
-fn run_config() -> Result<()> {
+fn run_config(args: SyncConfigArgs) -> Result<()> {
+    let base_url = args.base_url.as_deref();
     match load_saved_sync_config()? {
-        Some(_) => prompt_existing_config_flow(),
-        None => prompt_initial_config_flow(),
+        Some(_) => prompt_existing_config_flow(base_url),
+        None => prompt_initial_config_flow(base_url),
     }
 }
 
 fn run_push(args: SyncPushArgs) -> Result<()> {
-    let config = resolved_sync_config()?
-        .ok_or_else(|| anyhow!("Sync is not configured. Run `paceflow sync config` first."))?;
+    let config = resolved_sync_config()?.ok_or_else(|| anyhow!(NOT_CONFIGURED_MESSAGE))?;
     let scope = resolve_sync_scope(args.repo.as_deref(), args.all_projects)?;
     let mut conn = db::open()?;
     let pending = pending_sync_events(&conn, &config.organization_id, &scope)?;
@@ -126,8 +133,10 @@ fn run_push(args: SyncPushArgs) -> Result<()> {
 fn run_schedule(command: SyncScheduleCommands) -> Result<()> {
     match command {
         SyncScheduleCommands::Install => {
+            ensure_working_sync_config()?;
             let mut backend = current_backend();
-            match install_or_update_schedule(backend.as_mut())? {
+            let outcome = install_or_update_schedule(backend.as_mut())?;
+            match outcome {
                 ScheduleInstallOutcome::Installed => {
                     println!("Installed Paceflow periodic sync schedule.")
                 }
@@ -137,6 +146,11 @@ fn run_schedule(command: SyncScheduleCommands) -> Result<()> {
                 ScheduleInstallOutcome::AlreadyInstalled => {
                     println!("Paceflow periodic sync schedule is already installed.")
                 }
+            }
+            if outcome != ScheduleInstallOutcome::AlreadyInstalled {
+                println!(
+                    "The first run starts now in the background. Check it with `paceflow sync schedule status`."
+                );
             }
             Ok(())
         }
@@ -175,10 +189,31 @@ fn run_schedule(command: SyncScheduleCommands) -> Result<()> {
     }
 }
 
+/// The schedule only helps once sync works, so `install` checks the saved
+/// config against the PaceFlow API first. A missing config or a rejected
+/// token stops the install; nothing is written.
+fn ensure_working_sync_config() -> Result<()> {
+    let config = resolved_sync_config()?.ok_or_else(|| {
+        anyhow!("{NOT_CONFIGURED_MESSAGE} The schedule is installed only once sync works.")
+    })?;
+    check_sync_api(&config).map_err(|err| {
+        anyhow!(
+            "Sync is configured but the check against PaceFlow failed: {err}\n\
+             Run `paceflow sync config` (type `update`), then `paceflow sync schedule install` again."
+        )
+    })
+}
+
+fn check_sync_api(config: &ResolvedSyncConfig) -> Result<()> {
+    let runtime = new_runtime()?;
+    let client = SyncApiClient::new(config.base_url.clone(), Some(config.token.clone()))?;
+    runtime.block_on(client.status(&config.organization_id))?;
+    Ok(())
+}
+
 fn run_status(args: SyncStatusArgs) -> Result<()> {
     let Some(config) = resolved_sync_config()? else {
-        println!("Sync is not configured. Run `paceflow sync config` first.");
-        return Ok(());
+        bail!(NOT_CONFIGURED_MESSAGE);
     };
 
     let scope = resolve_sync_scope(args.repo.as_deref(), args.all_projects)?;
@@ -235,6 +270,11 @@ fn run_status(args: SyncStatusArgs) -> Result<()> {
         Err(err) => {
             println!("\nOrg Project Eligibility");
             println!("Warning: could not load recognized repositories: {err}");
+            if is_sync_auth_rejection(&err) {
+                return Err(err.context(
+                    "the saved sync token was rejected; run `paceflow sync config` and type `update`",
+                ));
+            }
         }
     }
 
@@ -256,12 +296,19 @@ fn run_status(args: SyncStatusArgs) -> Result<()> {
             );
         }
         Err(err) => {
-            let message = err.to_string();
-            if message.contains("401") || message.contains("403") {
-                return Err(err);
+            if is_sync_auth_rejection(&err) {
+                return Err(err.context(
+                    "the saved sync token was rejected; run `paceflow sync config` and type `update`",
+                ));
             }
             println!("\nRemote Status");
-            println!("Unavailable: {message}");
+            println!("Unavailable: {err}");
+            // A sync that cannot reach PaceFlow is not working; callers such as
+            // the setup skill gate on this exit code.
+            return Err(err.context(format!(
+                "could not reach PaceFlow at {}; check the network or the API URL (`paceflow sync config`)",
+                config.base_url
+            )));
         }
     }
 
@@ -280,22 +327,22 @@ fn run_reset() -> Result<()> {
     Ok(())
 }
 
-fn prompt_initial_config_flow() -> Result<()> {
-    let config = prompt_sync_configuration()?;
+fn prompt_initial_config_flow(base_url_flag: Option<&str>) -> Result<()> {
+    let config = prompt_sync_configuration(base_url_flag)?;
     let path = save_sync_config(&config)?;
     println!("Saved sync configuration to {}", path.display());
     print_env_override_notice();
     Ok(())
 }
 
-fn prompt_existing_config_flow() -> Result<()> {
+fn prompt_existing_config_flow(base_url_flag: Option<&str>) -> Result<()> {
     println!("A saved sync configuration already exists.");
     print_env_override_notice();
     print!("Type `update` to replace it or `delete` to remove it: ");
     io::stdout().flush()?;
     let choice = read_line()?;
     match choice.as_str() {
-        "update" | "u" => prompt_initial_config_flow(),
+        "update" | "u" => prompt_initial_config_flow(base_url_flag),
         "delete" | "d" => {
             delete_saved_sync_config()?;
             println!("Deleted saved sync configuration.");
@@ -305,10 +352,20 @@ fn prompt_existing_config_flow() -> Result<()> {
     }
 }
 
-fn prompt_sync_configuration() -> Result<SavedSyncConfig> {
-    let base_url = prompt_sync_api_base_url()?;
-    let organization_id =
-        parse_organization_setup_input(&prompt_line("PaceFlow organization ID or setup URL: ")?)?;
+fn prompt_sync_configuration(base_url_flag: Option<&str>) -> Result<SavedSyncConfig> {
+    let setup = parse_organization_setup_input(&prompt_line(
+        "PaceFlow setup URL or organization ID (Settings > Credentials > Person CLI Sync): ",
+    )?)?;
+    let env_base_url = std::env::var(SYNC_BASE_URL_ENV_VAR)
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let (base_url, origin) = choose_sync_api_base_url(
+        base_url_flag,
+        env_base_url.as_deref(),
+        setup.setup_url.as_deref(),
+    )?;
+    println!("Using PaceFlow API {base_url} ({origin}).");
+    let organization_id = setup.organization_id;
     let email = prompt_line("PaceFlow person email: ")?;
 
     let runtime = new_runtime()?;
@@ -332,34 +389,100 @@ fn prompt_sync_configuration() -> Result<SavedSyncConfig> {
     })
 }
 
-fn prompt_sync_api_base_url() -> Result<String> {
-    print!("PaceFlow API base URL [{DEFAULT_SYNC_API_BASE_URL}]: ");
-    io::stdout().flush()?;
-    normalize_prompted_sync_api_base_url(&read_line()?)
-}
-
-fn normalize_prompted_sync_api_base_url(raw: &str) -> Result<String> {
-    let value = raw.trim();
-    if value.is_empty() {
-        return normalized_base_url(DEFAULT_SYNC_API_BASE_URL);
+/// Picks the API base URL without a prompt: an explicit `--base-url` wins, then
+/// `PACEFLOW_SYNC_BASE_URL` (local development), then the origin of a pasted
+/// setup URL (the web app serves the API on its own origin), then production.
+///
+/// The person-link token is sent to this URL, so a setup URL only picks the
+/// API when it points at PaceFlow (see [`trusted_setup_url_origin`]). Any other
+/// setup URL is refused rather than trusted.
+fn choose_sync_api_base_url(
+    flag: Option<&str>,
+    env: Option<&str>,
+    setup_url: Option<&str>,
+) -> Result<(String, &'static str)> {
+    if let Some(flag) = flag {
+        return Ok((normalized_base_url(flag)?, "from --base-url"));
     }
-    normalized_base_url(value)
+    if let Some(env) = env {
+        return Ok((normalized_base_url(env)?, "from PACEFLOW_SYNC_BASE_URL"));
+    }
+    if let Some(setup_url) = setup_url {
+        return Ok((trusted_setup_url_origin(setup_url)?, "from the setup URL"));
+    }
+    Ok((normalized_base_url(DEFAULT_SYNC_API_BASE_URL)?, "default"))
 }
 
-fn parse_organization_setup_input(raw: &str) -> Result<String> {
+#[derive(Debug, PartialEq, Eq)]
+struct OrganizationSetupInput {
+    organization_id: String,
+    /// The part of a pasted setup URL before `/organizations/`, when it has a
+    /// scheme. Not trusted until [`trusted_setup_url_origin`] accepts it.
+    setup_url: Option<String>,
+}
+
+fn parse_organization_setup_input(raw: &str) -> Result<OrganizationSetupInput> {
     let value = raw.trim();
     if value.is_empty() {
         bail!("PaceFlow organization ID cannot be empty");
     }
-    if let Some((_, tail)) = value.split_once("/organizations/") {
-        return tail
+    if let Some((head, tail)) = value.split_once("/organizations/") {
+        let organization_id = tail
             .split(['/', '?', '#'])
             .next()
             .filter(|part| !part.trim().is_empty())
             .map(|part| part.trim().to_string())
-            .ok_or_else(|| anyhow!("Could not read organization ID from setup URL"));
+            .ok_or_else(|| anyhow!("Could not read organization ID from setup URL"))?;
+        return Ok(OrganizationSetupInput {
+            organization_id,
+            setup_url: head.contains("://").then(|| head.to_string()),
+        });
     }
-    Ok(value.to_string())
+    Ok(OrganizationSetupInput {
+        organization_id: value.to_string(),
+        setup_url: None,
+    })
+}
+
+/// Returns `scheme://host[:port]` of a setup URL that points at PaceFlow:
+/// `https` on `paceflow.io` or a `*.paceflow.io` subdomain, or `http`/`https`
+/// on `localhost`, `127.0.0.1` or `[::1]` for local development. Anything else
+/// (other hosts, lookalikes, plain `http` on paceflow.io, `user@host` tricks)
+/// is refused.
+fn trusted_setup_url_origin(setup_url: &str) -> Result<String> {
+    use reqwest::Url;
+    use std::net::IpAddr;
+    let refuse = |what: &str| {
+        anyhow!(
+            "Refusing to use {what} from the setup URL as the PaceFlow API. \
+             Only https://paceflow.io and https://*.paceflow.io setup URLs are trusted. \
+             If your organization uses another PaceFlow server, run \
+             `paceflow sync config --base-url <url>` and paste the organization ID."
+        )
+    };
+    let url = Url::parse(setup_url).map_err(|_| refuse(&format!("`{setup_url}`")))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(refuse("a URL with a user name or password"));
+    }
+    let scheme = url.scheme();
+    // `Url` lowercases the host and brackets IPv6 addresses (`[::1]`).
+    let host = url.host_str().unwrap_or_default();
+    let web = matches!(scheme, "http" | "https");
+    let loopback = host == "localhost"
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    let paceflow = host == "paceflow.io" || host.ends_with(".paceflow.io");
+    let trusted = (paceflow && scheme == "https") || (loopback && web);
+    if !trusted {
+        return Err(refuse(&format!("{scheme}://{host}")));
+    }
+    Ok(match url.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    })
 }
 
 fn print_env_override_notice() {
@@ -487,31 +610,159 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_sync_api_base_url_uses_local_backend_default() -> Result<()> {
-        assert_eq!(
-            normalize_prompted_sync_api_base_url("")?,
-            DEFAULT_SYNC_API_BASE_URL
-        );
-        assert_eq!(
-            normalize_prompted_sync_api_base_url("   ")?,
-            DEFAULT_SYNC_API_BASE_URL
-        );
+    fn sync_api_base_url_defaults_to_production_not_localhost() -> Result<()> {
+        let (url, origin) = choose_sync_api_base_url(None, None, None)?;
+        assert_eq!(url, "https://app.paceflow.io");
+        assert_eq!(origin, "default");
+        assert!(!url.contains("localhost"));
         Ok(())
     }
 
     #[test]
-    fn sync_api_base_url_still_accepts_explicit_url() -> Result<()> {
-        assert_eq!(
-            normalize_prompted_sync_api_base_url("http://localhost:3000/")?,
-            "http://localhost:3000"
-        );
+    fn sync_api_base_url_comes_from_setup_url_when_nothing_else_is_set() -> Result<()> {
+        let setup =
+            parse_organization_setup_input("https://staging.paceflow.io/organizations/01ORG")?;
+        assert_eq!(setup.organization_id, "01ORG");
+        let (url, origin) = choose_sync_api_base_url(None, None, setup.setup_url.as_deref())?;
+        assert_eq!(url, "https://staging.paceflow.io");
+        assert_eq!(origin, "from the setup URL");
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_flag_then_env_override_the_setup_url() -> Result<()> {
+        let setup = Some("https://app.paceflow.io");
+        let (url, _) = choose_sync_api_base_url(
+            Some("http://localhost:8443/"),
+            Some("http://localhost:9000"),
+            setup,
+        )?;
+        assert_eq!(url, "http://localhost:8443");
+        let (url, origin) = choose_sync_api_base_url(None, Some("http://localhost:9000"), setup)?;
+        assert_eq!(url, "http://localhost:9000");
+        assert_eq!(origin, "from PACEFLOW_SYNC_BASE_URL");
         Ok(())
     }
 
     #[test]
     fn sync_api_base_url_rejects_non_url_values() {
-        let err = normalize_prompted_sync_api_base_url("localhost:8443")
+        let err = choose_sync_api_base_url(Some("localhost:8443"), None, None)
             .expect_err("missing scheme should fail");
         assert!(err.to_string().contains("http:// or https://"));
+    }
+
+    #[test]
+    fn setup_input_accepts_org_id_or_setup_url_with_port_and_suffix() -> Result<()> {
+        assert_eq!(
+            parse_organization_setup_input("  01ORG  ")?,
+            OrganizationSetupInput {
+                organization_id: "01ORG".to_string(),
+                setup_url: None,
+            }
+        );
+        assert_eq!(
+            parse_organization_setup_input(
+                "http://127.0.0.1:3000/organizations/01ORG/settings?x=1"
+            )?,
+            OrganizationSetupInput {
+                organization_id: "01ORG".to_string(),
+                setup_url: Some("http://127.0.0.1:3000".to_string()),
+            }
+        );
+        assert_eq!(
+            trusted_setup_url_origin("http://127.0.0.1:3000")?,
+            "http://127.0.0.1:3000"
+        );
+        // A bare path keeps the org ID and leaves the base URL to the default.
+        assert_eq!(
+            parse_organization_setup_input("/organizations/01ORG")?.setup_url,
+            None
+        );
+        assert!(parse_organization_setup_input("https://app.paceflow.io/organizations/").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn setup_url_api_is_trusted_only_on_paceflow_https_or_loopback() -> Result<()> {
+        for (setup_url, expected) in [
+            ("https://app.paceflow.io", "https://app.paceflow.io"),
+            ("https://paceflow.io", "https://paceflow.io"),
+            ("https://staging.paceflow.io", "https://staging.paceflow.io"),
+            ("https://APP.PaceFlow.io", "https://app.paceflow.io"),
+            ("http://localhost:8443", "http://localhost:8443"),
+            ("http://127.0.0.1:3000", "http://127.0.0.1:3000"),
+            ("http://[::1]:3000", "http://[::1]:3000"),
+        ] {
+            assert_eq!(
+                trusted_setup_url_origin(setup_url)?,
+                expected,
+                "{setup_url}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn setup_url_refuses_lookalike_hosts_plain_http_and_userinfo() {
+        for setup_url in [
+            "https://paceflow.io.evil.com",
+            "https://app.paceflow.io.evil.com",
+            "https://evilpaceflow.io",
+            "https://paceflow.io-evil.com",
+            "http://app.paceflow.io",
+            "http://paceflow.io",
+            "https://app.paceflow.io@evil.com",
+            "https://user:pass@app.paceflow.io",
+            "https://evil.com",
+            "http://10.0.0.5:8443",
+            "ftp://app.paceflow.io",
+        ] {
+            let err = trusted_setup_url_origin(setup_url)
+                .expect_err(&format!("{setup_url} must be refused"));
+            assert!(err.to_string().contains("--base-url"), "{setup_url}: {err}");
+        }
+    }
+
+    #[test]
+    fn config_refuses_a_phishing_setup_url_but_honors_an_explicit_base_url() -> Result<()> {
+        let setup =
+            parse_organization_setup_input("https://app.paceflow.io@evil.com/organizations/01ORG")?;
+        assert_eq!(setup.organization_id, "01ORG");
+        assert!(choose_sync_api_base_url(None, None, setup.setup_url.as_deref()).is_err());
+        let (url, _) = choose_sync_api_base_url(
+            Some("https://pf.example.com"),
+            None,
+            setup.setup_url.as_deref(),
+        )?;
+        assert_eq!(url, "https://pf.example.com");
+        Ok(())
+    }
+
+    #[test]
+    fn auth_rejection_is_read_from_the_http_status_not_the_message() {
+        let rejected = |code: u16| -> anyhow::Error {
+            crate::sync::SyncHttpError {
+                status: reqwest::StatusCode::from_u16(code).unwrap(),
+                body: "{}".to_string(),
+            }
+            .into()
+        };
+        assert!(is_sync_auth_rejection(&rejected(401)));
+        assert!(is_sync_auth_rejection(&rejected(403)));
+        assert!(is_sync_auth_rejection(
+            &rejected(401).context("could not load recognized repositories")
+        ));
+        assert!(!is_sync_auth_rejection(&rejected(500)));
+        // A 500 whose body mentions 401, or a transport error naming port 4030,
+        // is not a rejected token.
+        let server_error: anyhow::Error = crate::sync::SyncHttpError {
+            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            body: "upstream returned 401".to_string(),
+        }
+        .into();
+        assert!(!is_sync_auth_rejection(&server_error));
+        assert!(!is_sync_auth_rejection(&anyhow!(
+            "error sending request for url (http://127.0.0.1:4030/)"
+        )));
     }
 }

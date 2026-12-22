@@ -48,6 +48,7 @@ Supported release targets:
 | Windows x86_64 | `paceflow-x86_64-pc-windows-msvc.zip` |
 | Linux x86_64 (glibc) | `paceflow-x86_64-unknown-linux-gnu.tar.gz` |
 | macOS Apple Silicon | `paceflow-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `paceflow-x86_64-apple-darwin.tar.gz` |
 
 Windows PowerShell example:
 
@@ -71,7 +72,7 @@ tar -xzf "${asset}"
 ./paceflow-x86_64-unknown-linux-gnu/paceflow --help
 ```
 
-For macOS Apple Silicon, use `paceflow-aarch64-apple-darwin.tar.gz` as the asset name.
+For macOS, use `paceflow-aarch64-apple-darwin.tar.gz` (Apple Silicon) or `paceflow-x86_64-apple-darwin.tar.gz` (Intel) as the asset name. `uname -m` prints `arm64` on Apple Silicon and `x86_64` on Intel.
 
 ## Add `paceflow` To `PATH`
 
@@ -87,7 +88,7 @@ exec zsh
 paceflow --help
 ```
 
-For macOS Apple Silicon, replace `paceflow-x86_64-unknown-linux-gnu` with `paceflow-aarch64-apple-darwin`. If you use Bash, append the `PATH` line to `~/.bashrc` instead of `~/.zshrc`.
+For macOS, replace `paceflow-x86_64-unknown-linux-gnu` with `paceflow-aarch64-apple-darwin` (Apple Silicon) or `paceflow-x86_64-apple-darwin` (Intel). If you use Bash, append the `PATH` line to `~/.bashrc` instead of `~/.zshrc`.
 
 macOS/Linux, for a local development build:
 

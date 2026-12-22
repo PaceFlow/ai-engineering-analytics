@@ -38,6 +38,9 @@ jobs:
     name: package (${{ matrix.product }}, ${{ matrix.platform.target }})
     needs: test
     runs-on: ${{ matrix.platform.os }}
+    # The Intel Mac archive is a convenience. If its runner fails, the release
+    # still publishes the other archives; binstall then falls back to compiling.
+    continue-on-error: ${{ matrix.platform.optional == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,6 +58,13 @@ jobs:
             target: aarch64-apple-darwin
             ext: tar.gz
             binary_ext: ""
+          # Intel Macs: people without Rust get a prebuilt binary instead of a
+          # multi-minute `cargo install`. Built natively on an Intel runner.
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            ext: tar.gz
+            binary_ext: ""
+            optional: true
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -128,10 +138,11 @@ jobs:
     name: Install published binaries (${{ matrix.os }})
     needs: crates
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-15-intel' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-15]
+        os: [ubuntu-24.04, windows-2022, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable

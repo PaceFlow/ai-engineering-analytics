@@ -4,6 +4,24 @@ Lessons from incidents and investigations that the code alone doesn't make obvio
 Add an entry when something cost real time to find. Keep each entry short: what happened,
 why, and the rule to follow now. Newest first.
 
+## Exit codes are the contract for setup agents (2026-12)
+
+**What happened:** a clean-machine run of `skills/setup-vca` (PAC-95) could not finish sync
+without help. `paceflow sync status` printed `Sync is not configured` but exited 0, so the
+skill's "continue only on exit 0" gate let the agent go on. `sync config` defaulted to
+`http://localhost:8443`, so pressing Enter failed for anyone outside the team. `schedule
+install` succeeded with no sync config and the first run was 6 hours away.
+
+**Why:** these commands were written for people reading the output. An agent reads the exit
+code, and a person pressing Enter takes the default.
+
+**Rules:**
+- A command that reports "not set up" or "not working" exits non-zero. Print the details
+  first, then return the error.
+- Defaults are for outsiders: production URLs by default, local ones only by flag or env.
+- Installing something that runs later (schedules, hooks) checks that it can work now, and
+  runs once right away so a failure shows up while someone is watching.
+
 ## A small request cap must pick conversations that fit, or nothing ever completes (2026-12)
 
 **What we found:** for the scheduled goal checker (20 requests per run), passing the cap straight

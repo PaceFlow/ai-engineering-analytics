@@ -34,7 +34,7 @@ In `vca tui`, open a session for its **Overview**: request count and peak contex
 - Claude Code: copy `skills/setup-vca` to `~/.claude/skills/setup-vca`, then run `/setup-vca`.
 - Codex and other agents: ask the agent to "follow skills/setup-vca/SKILL.md" (give it the raw GitHub URL if the repo is not checked out).
 
-The agent never sees your credentials. When it reaches `paceflow sync config`, you type the API URL, organization, email and verification code into that prompt yourself.
+The agent never sees your credentials. When it reaches `paceflow sync config`, you paste the setup URL from Paceflow and type your email and verification code into that prompt yourself.
 
 ## Automatic history discovery in 0.3.0
 
