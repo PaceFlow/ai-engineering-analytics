@@ -4,6 +4,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use vca::classify::automatic::{self, ScheduledReport, ScheduledResult};
+use vca::classify::config::ClassifierConfig;
 
 pub const SCHEDULE_INTERVAL_SECONDS: u64 = 6 * 60 * 60;
 pub const SCHEDULE_ARGS: [&str; 3] = ["sync", "schedule", "run"];
@@ -145,7 +147,12 @@ pub fn schedule_status(backend: &dyn ScheduleBackend) -> Result<ScheduleStatus> 
 }
 
 pub trait ScheduledJobRunner {
+    /// Ingest without the classification that normally follows it; the
+    /// classify step does that within the scheduled request cap.
     fn ingest(&mut self) -> Result<()>;
+    /// Classify new goals, or `None` when the person has not turned the
+    /// classifier on.
+    fn classify(&mut self) -> Result<Option<ScheduledReport>>;
     fn push_all_projects(&mut self) -> Result<()>;
 }
 
@@ -153,7 +160,17 @@ pub struct CommandScheduledJobRunner;
 
 impl ScheduledJobRunner for CommandScheduledJobRunner {
     fn ingest(&mut self) -> Result<()> {
-        run_paceflow_command(["ingest"])
+        run_paceflow_command(["ingest", "--no-auto-classify"])
+    }
+
+    fn classify(&mut self) -> Result<Option<ScheduledReport>> {
+        if !ClassifierConfig::load()?.enabled {
+            return Ok(None);
+        }
+        let conn = crate::db::open()?;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| automatic::scheduled(&conn)))
+            .map(Some)
+            .map_err(|_| anyhow!("the goal classifier crashed"))
     }
 
     fn push_all_projects(&mut self) -> Result<()> {
@@ -201,7 +218,10 @@ fn run_scheduled_sync_with(
     };
 
     append_log(&paths.log_path, "Started scheduled sync")?;
-    let result = runner.ingest().and_then(|()| runner.push_all_projects());
+    let result = runner.ingest().and_then(|()| {
+        classify_step(runner, &paths);
+        runner.push_all_projects()
+    });
     match &result {
         Ok(()) => {
             append_log(&paths.log_path, "Finished scheduled sync")?;
@@ -219,6 +239,39 @@ fn run_scheduled_sync_with(
     drop(lock);
     let _ = fs::remove_file(&paths.lock_path);
     result
+}
+
+/// Runs the classify step. Whatever happens here, the sync goes on: failures
+/// are logged and recorded, never returned.
+fn classify_step(runner: &mut dyn ScheduledJobRunner, paths: &ScheduleRuntimePaths) {
+    let report = match runner.classify() {
+        Ok(None) => return,
+        Ok(Some(report)) => report,
+        Err(err) => ScheduledReport::new(
+            &ClassifierConfig::default(),
+            ScheduledResult::Failed,
+            Some(format!("{err:#}")),
+        ),
+    };
+    let _ = append_log(
+        &paths.log_path,
+        &format!("Goal classifier {}", report.describe()),
+    );
+    let record = ClassifyRunRecord {
+        at: now_rfc3339(),
+        report,
+    };
+    if let Ok(text) = serde_json::to_string_pretty(&record) {
+        let _ = fs::write(&paths.last_classify_path, text);
+    }
+}
+
+/// The classify step of the most recent scheduled run that had the classifier on.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ClassifyRunRecord {
+    pub at: String,
+    #[serde(flatten)]
+    pub report: ScheduledReport,
 }
 
 /// How long a lock file without a readable pid may sit before it is treated as abandoned.
@@ -266,6 +319,7 @@ pub enum ScheduleLockState {
 pub struct ScheduleRunInfo {
     pub log_path: PathBuf,
     pub last_run: Option<ScheduleRunRecord>,
+    pub last_classify: Option<ClassifyRunRecord>,
     pub lock: ScheduleLockState,
 }
 
@@ -277,9 +331,13 @@ pub fn schedule_run_info() -> Result<ScheduleRunInfo> {
         Some((holder, true)) => ScheduleLockState::Stale(holder),
         Some((holder, false)) => ScheduleLockState::Running(holder),
     };
+    let last_classify = fs::read_to_string(&paths.last_classify_path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
     Ok(ScheduleRunInfo {
         log_path: paths.log_path,
         last_run,
+        last_classify,
         lock,
     })
 }
@@ -290,6 +348,7 @@ struct ScheduleRuntimePaths {
     lock_path: PathBuf,
     log_path: PathBuf,
     last_run_path: PathBuf,
+    last_classify_path: PathBuf,
 }
 
 impl ScheduleRuntimePaths {
@@ -299,6 +358,7 @@ impl ScheduleRuntimePaths {
         Ok(Self {
             lock_path: app_dir.join("sync_schedule.lock"),
             last_run_path: app_dir.join("sync_schedule_last_run.json"),
+            last_classify_path: app_dir.join("sync_schedule_last_classify.json"),
             log_path: log_dir.join("sync-schedule.log"),
             app_dir,
             log_dir,
@@ -1865,18 +1925,134 @@ mod tests {
     #[derive(Default)]
     struct FakeJobRunner {
         calls: Vec<&'static str>,
+        /// `None`: the classifier is off.
+        classify: Option<Result<ScheduledReport, String>>,
+        fail_ingest: bool,
     }
 
     impl ScheduledJobRunner for FakeJobRunner {
         fn ingest(&mut self) -> Result<()> {
             self.calls.push("ingest");
+            if self.fail_ingest {
+                bail!("ingest broke");
+            }
             Ok(())
+        }
+
+        fn classify(&mut self) -> Result<Option<ScheduledReport>> {
+            let Some(outcome) = self.classify.clone() else {
+                return Ok(None);
+            };
+            self.calls.push("classify");
+            outcome.map(Some).map_err(|message| anyhow!(message))
         }
 
         fn push_all_projects(&mut self) -> Result<()> {
             self.calls.push("push_all_projects");
             Ok(())
         }
+    }
+
+    fn classified_report() -> ScheduledReport {
+        let mut report = ScheduledReport::new(
+            &ClassifierConfig::default(),
+            ScheduledResult::Classified,
+            Some("request limit reached (20)".into()),
+        );
+        report.requests = 20;
+        report.classified = 3;
+        report.waiting = 7;
+        report
+    }
+
+    #[test]
+    fn scheduled_run_with_classifier_off_only_ingests_and_pushes() -> Result<()> {
+        let _guard = lock_env();
+        let tempdir = tempdir()?;
+        let _home = ScopedEnvVar::set("PACEFLOW_HOME", tempdir.path());
+        let mut runner = FakeJobRunner::default();
+
+        run_scheduled_sync_with_runner(&mut runner)?;
+
+        assert_eq!(runner.calls, vec!["ingest", "push_all_projects"]);
+        let log = fs::read_to_string(tempdir.path().join(".paceflow/logs/sync-schedule.log"))?;
+        assert!(!log.contains("Goal classifier"), "{log}");
+        assert!(schedule_run_info()?.last_classify.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn scheduled_run_classifies_between_ingest_and_push_and_records_it() -> Result<()> {
+        let _guard = lock_env();
+        let tempdir = tempdir()?;
+        let _home = ScopedEnvVar::set("PACEFLOW_HOME", tempdir.path());
+        let mut runner = FakeJobRunner {
+            classify: Some(Ok(classified_report())),
+            ..Default::default()
+        };
+
+        run_scheduled_sync_with_runner(&mut runner)?;
+
+        assert_eq!(
+            runner.calls,
+            vec!["ingest", "classify", "push_all_projects"]
+        );
+        let log = fs::read_to_string(tempdir.path().join(".paceflow/logs/sync-schedule.log"))?;
+        assert!(
+            log.contains("Goal classifier classified: 3 conversation(s) classified, 7 waiting"),
+            "{log}"
+        );
+        let info = schedule_run_info()?;
+        let record = info.last_classify.expect("classify record");
+        assert_eq!(record.report, classified_report());
+        assert_eq!(
+            info.last_run.expect("run record").last_result,
+            ScheduleRunResult::Succeeded
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn classify_failure_never_blocks_the_push() -> Result<()> {
+        let _guard = lock_env();
+        let tempdir = tempdir()?;
+        let _home = ScopedEnvVar::set("PACEFLOW_HOME", tempdir.path());
+        let mut runner = FakeJobRunner {
+            classify: Some(Err("database is busy".into())),
+            ..Default::default()
+        };
+
+        run_scheduled_sync_with_runner(&mut runner)?;
+
+        assert_eq!(
+            runner.calls,
+            vec!["ingest", "classify", "push_all_projects"]
+        );
+        let info = schedule_run_info()?;
+        let record = info.last_classify.expect("classify record");
+        assert_eq!(record.report.result, ScheduledResult::Failed);
+        assert_eq!(record.report.reason.as_deref(), Some("database is busy"));
+        assert_eq!(
+            info.last_run.expect("run record").last_result,
+            ScheduleRunResult::Succeeded
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_ingest_skips_classify_and_push_as_before() -> Result<()> {
+        let _guard = lock_env();
+        let tempdir = tempdir()?;
+        let _home = ScopedEnvVar::set("PACEFLOW_HOME", tempdir.path());
+        let mut runner = FakeJobRunner {
+            classify: Some(Ok(classified_report())),
+            fail_ingest: true,
+            ..Default::default()
+        };
+
+        assert!(run_scheduled_sync_with_runner(&mut runner).is_err());
+        assert_eq!(runner.calls, vec!["ingest"]);
+        Ok(())
     }
 
     #[test]
