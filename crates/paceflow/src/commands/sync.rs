@@ -8,10 +8,11 @@ use crate::db;
 use crate::event_identity;
 use crate::sync::{
     ResolvedSyncConfig, SYNC_BASE_URL_ENV_VAR, SavedSyncConfig, SyncApiClient, SyncConfigSource,
-    delete_saved_sync_config, grouped_event_counts, last_sync_run_state, load_saved_sync_config,
-    make_push_request, mark_synced_events, normalized_base_url, partition_eligible_sync_events,
-    pending_sync_events, reset_local_sync_state, resolve_sync_scope, resolved_sync_config,
-    save_sync_config, skipped_events_by_repo, sync_env_fallback_keys,
+    delete_saved_sync_config, grouped_event_counts, is_sync_auth_rejection, last_sync_run_state,
+    load_saved_sync_config, make_push_request, mark_synced_events, normalized_base_url,
+    partition_eligible_sync_events, pending_sync_events, reset_local_sync_state,
+    resolve_sync_scope, resolved_sync_config, save_sync_config, skipped_events_by_repo,
+    sync_env_fallback_keys,
 };
 use crate::sync_schedule::{
     ScheduleInstallOutcome, ScheduleLockState, ScheduleRunInfo, ScheduleState, current_backend,
@@ -210,11 +211,6 @@ fn check_sync_api(config: &ResolvedSyncConfig) -> Result<()> {
     Ok(())
 }
 
-fn is_auth_rejection(err: &anyhow::Error) -> bool {
-    let message = err.to_string();
-    message.contains("401") || message.contains("403")
-}
-
 fn run_status(args: SyncStatusArgs) -> Result<()> {
     let Some(config) = resolved_sync_config()? else {
         bail!(NOT_CONFIGURED_MESSAGE);
@@ -274,7 +270,7 @@ fn run_status(args: SyncStatusArgs) -> Result<()> {
         Err(err) => {
             println!("\nOrg Project Eligibility");
             println!("Warning: could not load recognized repositories: {err}");
-            if is_auth_rejection(&err) {
+            if is_sync_auth_rejection(&err) {
                 return Err(err.context(
                     "the saved sync token was rejected; run `paceflow sync config` and type `update`",
                 ));
@@ -300,7 +296,7 @@ fn run_status(args: SyncStatusArgs) -> Result<()> {
             );
         }
         Err(err) => {
-            if is_auth_rejection(&err) {
+            if is_sync_auth_rejection(&err) {
                 return Err(err.context(
                     "the saved sync token was rejected; run `paceflow sync config` and type `update`",
                 ));
@@ -366,7 +362,7 @@ fn prompt_sync_configuration(base_url_flag: Option<&str>) -> Result<SavedSyncCon
     let (base_url, origin) = choose_sync_api_base_url(
         base_url_flag,
         env_base_url.as_deref(),
-        setup.base_url.as_deref(),
+        setup.setup_url.as_deref(),
     )?;
     println!("Using PaceFlow API {base_url} ({origin}).");
     let organization_id = setup.organization_id;
@@ -396,28 +392,33 @@ fn prompt_sync_configuration(base_url_flag: Option<&str>) -> Result<SavedSyncCon
 /// Picks the API base URL without a prompt: an explicit `--base-url` wins, then
 /// `PACEFLOW_SYNC_BASE_URL` (local development), then the origin of a pasted
 /// setup URL (the web app serves the API on its own origin), then production.
+///
+/// The person-link token is sent to this URL, so a setup URL only picks the
+/// API when it points at PaceFlow (see [`trusted_setup_url_origin`]). Any other
+/// setup URL is refused rather than trusted.
 fn choose_sync_api_base_url(
     flag: Option<&str>,
     env: Option<&str>,
-    setup_origin: Option<&str>,
+    setup_url: Option<&str>,
 ) -> Result<(String, &'static str)> {
-    let (raw, origin) = if let Some(flag) = flag {
-        (flag, "from --base-url")
-    } else if let Some(env) = env {
-        (env, "from PACEFLOW_SYNC_BASE_URL")
-    } else if let Some(setup_origin) = setup_origin {
-        (setup_origin, "from the setup URL")
-    } else {
-        (DEFAULT_SYNC_API_BASE_URL, "default")
-    };
-    Ok((normalized_base_url(raw)?, origin))
+    if let Some(flag) = flag {
+        return Ok((normalized_base_url(flag)?, "from --base-url"));
+    }
+    if let Some(env) = env {
+        return Ok((normalized_base_url(env)?, "from PACEFLOW_SYNC_BASE_URL"));
+    }
+    if let Some(setup_url) = setup_url {
+        return Ok((trusted_setup_url_origin(setup_url)?, "from the setup URL"));
+    }
+    Ok((normalized_base_url(DEFAULT_SYNC_API_BASE_URL)?, "default"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct OrganizationSetupInput {
     organization_id: String,
-    /// `scheme://host[:port]` of a pasted setup URL.
-    base_url: Option<String>,
+    /// The part of a pasted setup URL before `/organizations/`, when it has a
+    /// scheme. Not trusted until [`trusted_setup_url_origin`] accepts it.
+    setup_url: Option<String>,
 }
 
 fn parse_organization_setup_input(raw: &str) -> Result<OrganizationSetupInput> {
@@ -434,24 +435,53 @@ fn parse_organization_setup_input(raw: &str) -> Result<OrganizationSetupInput> {
             .ok_or_else(|| anyhow!("Could not read organization ID from setup URL"))?;
         return Ok(OrganizationSetupInput {
             organization_id,
-            base_url: setup_url_origin(head),
+            setup_url: head.contains("://").then(|| head.to_string()),
         });
     }
     Ok(OrganizationSetupInput {
         organization_id: value.to_string(),
-        base_url: None,
+        setup_url: None,
     })
 }
 
-fn setup_url_origin(head: &str) -> Option<String> {
-    let url = reqwest::Url::parse(head).ok()?;
-    if !matches!(url.scheme(), "http" | "https") {
-        return None;
+/// Returns `scheme://host[:port]` of a setup URL that points at PaceFlow:
+/// `https` on `paceflow.io` or a `*.paceflow.io` subdomain, or `http`/`https`
+/// on `localhost`, `127.0.0.1` or `[::1]` for local development. Anything else
+/// (other hosts, lookalikes, plain `http` on paceflow.io, `user@host` tricks)
+/// is refused.
+fn trusted_setup_url_origin(setup_url: &str) -> Result<String> {
+    use reqwest::Url;
+    use std::net::IpAddr;
+    let refuse = |what: &str| {
+        anyhow!(
+            "Refusing to use {what} from the setup URL as the PaceFlow API. \
+             Only https://paceflow.io and https://*.paceflow.io setup URLs are trusted. \
+             If your organization uses another PaceFlow server, run \
+             `paceflow sync config --base-url <url>` and paste the organization ID."
+        )
+    };
+    let url = Url::parse(setup_url).map_err(|_| refuse(&format!("`{setup_url}`")))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(refuse("a URL with a user name or password"));
     }
-    let host = url.host_str()?;
-    Some(match url.port() {
-        Some(port) => format!("{}://{host}:{port}", url.scheme()),
-        None => format!("{}://{host}", url.scheme()),
+    let scheme = url.scheme();
+    // `Url` lowercases the host and brackets IPv6 addresses (`[::1]`).
+    let host = url.host_str().unwrap_or_default();
+    let web = matches!(scheme, "http" | "https");
+    let loopback = host == "localhost"
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    let paceflow = host == "paceflow.io" || host.ends_with(".paceflow.io");
+    let trusted = (paceflow && scheme == "https") || (loopback && web);
+    if !trusted {
+        return Err(refuse(&format!("{scheme}://{host}")));
+    }
+    Ok(match url.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
     })
 }
 
@@ -593,7 +623,7 @@ mod tests {
         let setup =
             parse_organization_setup_input("https://staging.paceflow.io/organizations/01ORG")?;
         assert_eq!(setup.organization_id, "01ORG");
-        let (url, origin) = choose_sync_api_base_url(None, None, setup.base_url.as_deref())?;
+        let (url, origin) = choose_sync_api_base_url(None, None, setup.setup_url.as_deref())?;
         assert_eq!(url, "https://staging.paceflow.io");
         assert_eq!(origin, "from the setup URL");
         Ok(())
@@ -627,7 +657,7 @@ mod tests {
             parse_organization_setup_input("  01ORG  ")?,
             OrganizationSetupInput {
                 organization_id: "01ORG".to_string(),
-                base_url: None,
+                setup_url: None,
             }
         );
         assert_eq!(
@@ -636,15 +666,103 @@ mod tests {
             )?,
             OrganizationSetupInput {
                 organization_id: "01ORG".to_string(),
-                base_url: Some("http://127.0.0.1:3000".to_string()),
+                setup_url: Some("http://127.0.0.1:3000".to_string()),
             }
+        );
+        assert_eq!(
+            trusted_setup_url_origin("http://127.0.0.1:3000")?,
+            "http://127.0.0.1:3000"
         );
         // A bare path keeps the org ID and leaves the base URL to the default.
         assert_eq!(
-            parse_organization_setup_input("/organizations/01ORG")?.base_url,
+            parse_organization_setup_input("/organizations/01ORG")?.setup_url,
             None
         );
         assert!(parse_organization_setup_input("https://app.paceflow.io/organizations/").is_err());
         Ok(())
+    }
+
+    #[test]
+    fn setup_url_api_is_trusted_only_on_paceflow_https_or_loopback() -> Result<()> {
+        for (setup_url, expected) in [
+            ("https://app.paceflow.io", "https://app.paceflow.io"),
+            ("https://paceflow.io", "https://paceflow.io"),
+            ("https://staging.paceflow.io", "https://staging.paceflow.io"),
+            ("https://APP.PaceFlow.io", "https://app.paceflow.io"),
+            ("http://localhost:8443", "http://localhost:8443"),
+            ("http://127.0.0.1:3000", "http://127.0.0.1:3000"),
+            ("http://[::1]:3000", "http://[::1]:3000"),
+        ] {
+            assert_eq!(
+                trusted_setup_url_origin(setup_url)?,
+                expected,
+                "{setup_url}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn setup_url_refuses_lookalike_hosts_plain_http_and_userinfo() {
+        for setup_url in [
+            "https://paceflow.io.evil.com",
+            "https://app.paceflow.io.evil.com",
+            "https://evilpaceflow.io",
+            "https://paceflow.io-evil.com",
+            "http://app.paceflow.io",
+            "http://paceflow.io",
+            "https://app.paceflow.io@evil.com",
+            "https://user:pass@app.paceflow.io",
+            "https://evil.com",
+            "http://10.0.0.5:8443",
+            "ftp://app.paceflow.io",
+        ] {
+            let err = trusted_setup_url_origin(setup_url)
+                .expect_err(&format!("{setup_url} must be refused"));
+            assert!(err.to_string().contains("--base-url"), "{setup_url}: {err}");
+        }
+    }
+
+    #[test]
+    fn config_refuses_a_phishing_setup_url_but_honors_an_explicit_base_url() -> Result<()> {
+        let setup =
+            parse_organization_setup_input("https://app.paceflow.io@evil.com/organizations/01ORG")?;
+        assert_eq!(setup.organization_id, "01ORG");
+        assert!(choose_sync_api_base_url(None, None, setup.setup_url.as_deref()).is_err());
+        let (url, _) = choose_sync_api_base_url(
+            Some("https://pf.example.com"),
+            None,
+            setup.setup_url.as_deref(),
+        )?;
+        assert_eq!(url, "https://pf.example.com");
+        Ok(())
+    }
+
+    #[test]
+    fn auth_rejection_is_read_from_the_http_status_not_the_message() {
+        let rejected = |code: u16| -> anyhow::Error {
+            crate::sync::SyncHttpError {
+                status: reqwest::StatusCode::from_u16(code).unwrap(),
+                body: "{}".to_string(),
+            }
+            .into()
+        };
+        assert!(is_sync_auth_rejection(&rejected(401)));
+        assert!(is_sync_auth_rejection(&rejected(403)));
+        assert!(is_sync_auth_rejection(
+            &rejected(401).context("could not load recognized repositories")
+        ));
+        assert!(!is_sync_auth_rejection(&rejected(500)));
+        // A 500 whose body mentions 401, or a transport error naming port 4030,
+        // is not a rejected token.
+        let server_error: anyhow::Error = crate::sync::SyncHttpError {
+            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            body: "upstream returned 401".to_string(),
+        }
+        .into();
+        assert!(!is_sync_auth_rejection(&server_error));
+        assert!(!is_sync_auth_rejection(&anyhow!(
+            "error sending request for url (http://127.0.0.1:4030/)"
+        )));
     }
 }

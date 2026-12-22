@@ -164,6 +164,39 @@ pub struct EligibleSyncEvents {
     pub skipped_repo_keys: BTreeSet<String>,
 }
 
+/// A non-success HTTP answer from the PaceFlow sync API. Callers match on
+/// [`SyncHttpError::status`] instead of searching the message text.
+#[derive(Debug)]
+pub struct SyncHttpError {
+    pub status: reqwest::StatusCode,
+    pub body: String,
+}
+
+impl std::fmt::Display for SyncHttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "sync request failed: {} {}", self.status, self.body)
+    }
+}
+
+impl std::error::Error for SyncHttpError {}
+
+impl SyncHttpError {
+    /// 401 or 403: the sync token was rejected.
+    pub fn is_auth_rejection(&self) -> bool {
+        matches!(
+            self.status,
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        )
+    }
+}
+
+/// True when any error in the chain is a 401/403 from the sync API.
+pub fn is_sync_auth_rejection(err: &anyhow::Error) -> bool {
+    err.chain()
+        .filter_map(|cause| cause.downcast_ref::<SyncHttpError>())
+        .any(SyncHttpError::is_auth_rejection)
+}
+
 pub struct SyncApiClient {
     client: Client,
     base_url: String,
@@ -264,7 +297,11 @@ impl SyncApiClient {
                 .text()
                 .await
                 .unwrap_or_else(|_| String::from("(failed to read response body)"));
-            bail!("sync request failed: {} {}", status, body.trim());
+            return Err(SyncHttpError {
+                status,
+                body: body.trim().to_string(),
+            }
+            .into());
         }
         Ok(response.json().await?)
     }

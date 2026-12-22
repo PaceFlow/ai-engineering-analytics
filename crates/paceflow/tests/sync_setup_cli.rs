@@ -198,3 +198,20 @@ fn config_takes_the_api_url_from_the_pasted_setup_url() {
     assert_eq!(saved["base_url"], api.as_str());
     assert_eq!(saved["organization_id"], "01ORG");
 }
+
+#[test]
+fn config_refuses_a_setup_url_that_is_not_paceflow_before_sending_anything() {
+    let home = TempDir::new().unwrap();
+    // A lookalike host must never receive the email, code or token.
+    let output = paceflow(home.path())
+        .args(["sync", "config"])
+        .write_stdin("https://paceflow.io.evil.com/organizations/01ORG\ndev@example.com\n123456\n")
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let message = stderr(&output);
+    assert!(message.contains("--base-url"), "{message}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Sent a PaceFlow"));
+    assert!(!home.path().join(".paceflow/sync_config.json").exists());
+}
