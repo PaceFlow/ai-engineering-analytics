@@ -160,7 +160,7 @@ Content levels are `evidence_only`, `user_text`, `conversation` (default; code b
 
 #### Using your local Claude Code or Codex instead
 
-With a local backend the classifier asks the Claude Code or Codex already installed and logged in on this machine. It needs no OpenRouter key.
+From 0.4.1, with a local backend the classifier asks the Claude Code or Codex already installed and logged in on this machine. It needs no OpenRouter key.
 
 ```bash
 vca classify config --backend claude          # or codex; openrouter switches back

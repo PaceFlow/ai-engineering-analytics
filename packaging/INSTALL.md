@@ -53,7 +53,7 @@ Supported release targets:
 Windows PowerShell example:
 
 ```powershell
-$version = "v0.2.0"
+$version = "v0.4.1"
 $asset = "paceflow-x86_64-pc-windows-msvc.zip"
 Invoke-WebRequest `
   -Uri "https://github.com/PaceFlow/ai-engineering-analytics/releases/download/$version/$asset" `
@@ -65,7 +65,7 @@ Expand-Archive .\$asset -DestinationPath .\paceflow
 macOS/Linux example:
 
 ```bash
-version="v0.2.0"
+version="v0.4.1"
 asset="paceflow-x86_64-unknown-linux-gnu.tar.gz"
 curl -L "https://github.com/PaceFlow/ai-engineering-analytics/releases/download/${version}/${asset}" -o "${asset}"
 tar -xzf "${asset}"
@@ -95,7 +95,7 @@ macOS/Linux, for a local development build:
 ```bash
 cargo install --path crates/paceflow --locked
 paceflow --help
-paceflow --version           # paceflow 0.2.0 (<git-sha> clean, <commit-time>)
+paceflow --version           # paceflow 0.4.1 (<git-sha> clean, <commit-time>)
 ```
 
 This builds in release mode and copies the binary to `~/.cargo/bin/paceflow`, which is on `PATH` by default for rustup installs. Re-run the command (add `--force` after the first time) to pick up changes. `paceflow --version` embeds the git commit SHA and a `clean`/`dirty` flag from `build.rs`, so you can confirm which checkout you're running:
@@ -120,7 +120,7 @@ Windows PowerShell, for a local development build:
 ```powershell
 cargo install --path crates/paceflow --locked
 paceflow --help
-paceflow --version           # paceflow 0.2.0 (<git-sha> clean, <commit-time>)
+paceflow --version           # paceflow 0.4.1 (<git-sha> clean, <commit-time>)
 ```
 
 This installs `paceflow.exe` to `%USERPROFILE%\.cargo\bin\`, which rustup adds to the user `Path`. Re-run with `--force` after the first install to pick up changes. `paceflow --version` embeds the git commit SHA and a `clean`/`dirty` flag from `build.rs`, so you can confirm which checkout you're running:

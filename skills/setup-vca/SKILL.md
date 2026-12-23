@@ -7,7 +7,7 @@ description: Install paceflow and set up Paceflow sync on this machine, so the p
 
 Goal: `paceflow` is installed, local history is ingested, sync is configured, events are uploaded, and a schedule keeps uploading them. Optionally, the goal checker adds goal outcomes in the background.
 
-This skill describes the first paceflow release after 0.4.0. paceflow 0.4.0 and older behave differently: `sync config` offers a local URL as its default (type the API URL from the setup URL instead, for example `https://app.paceflow.io`), `sync status` exits 0 even when sync is not configured (read its output, not only the exit code), `schedule install` does not check sync first, the first scheduled run comes 6 hours after install, and `schedule status` has no `Last run` lines. If `cargo search paceflow` shows a newer version than the installed one, upgrade in step 1.
+This skill describes paceflow 0.4.1. paceflow 0.4.0 and older behave differently: `sync config` offers a local URL as its default (type the API URL from the setup URL instead, for example `https://app.paceflow.io`), `sync status` exits 0 even when sync is not configured (read its output, not only the exit code), `schedule install` does not check sync first, the first scheduled run comes 6 hours after install, and `schedule status` has no `Last run` lines. If `cargo search paceflow` shows a newer version than the installed one, upgrade in step 1.
 
 Run each step in order. Every step checks first and skips what is already done. Keep going after a failure when later steps do not depend on it, and record the failure for the summary.
 
