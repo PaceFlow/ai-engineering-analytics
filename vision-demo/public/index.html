@@ -456,6 +456,8 @@ html[data-type="9"] .eyebrow{letter-spacing:.12em;font-size:12px;font-weight:600
 [data-theme="dark"] .teamband,[data-theme="dark"] footer{background:#11183a}
 footer{border-top-color:rgba(255,255,255,.14)}
 .teamband .btn{color:#1f1e9c}
+.demo-frame{position:fixed;inset:0;z-index:1000;width:100%;height:100%;border:0;background:var(--surface)}
+.demo-open{overflow:hidden}
 </style>
 <script>
 /* Pick the theme before the page paints: the one chosen here before, else the computer's setting. */
@@ -490,7 +492,7 @@ footer{border-top-color:rgba(255,255,255,.14)}
       <p class="lead">See what happened to your delivery after each change to AGENTS.md, CLAUDE.md, a skill or a rule, and how your project is going day by day: what landed, what it cost, and what’s stuck.</p>
       <div class="cta">
         <a class="btn primary" href="#install">Get VCA, free →</a>
-        <a class="btn ghost" href="#how">See how it works</a>
+        <a class="btn ghost" href="#demo">Try the demo</a>
       </div>
       <ul class="facts">
         <li>Reads Claude Code, Codex, Cursor and OpenCode</li>
@@ -599,6 +601,8 @@ Sessions analyzed: 40
           </ol>
           <details class="help" id="help"><summary>If something goes wrong</summary>
             <dl>
+              <dt>“VCA needs Python 3.10 or newer”</dt>
+              <dd>Your Python is too old, which is common on a Mac. Get the latest from <a href="https://www.python.org/downloads/" target="_blank" rel="noopener">python.org</a>, open a new terminal, then run steps 2 and 3 again.</dd>
               <dt>“Python was not found” or “command not found: python”</dt>
               <dd>Python isn’t installed yet. Get it from <a href="https://www.python.org/downloads/" target="_blank" rel="noopener">python.org</a> (on Windows, tick <b>Add python.exe to PATH</b>), open a new terminal, then run steps 2 and 3 again.</dd>
               <dt>The browser says “This site can’t be reached”</dt>
@@ -700,7 +704,7 @@ Sessions analyzed: 40
   document.querySelectorAll('.copy').forEach(b => b.addEventListener('click', async () => {
     const text = b.previousElementSibling.textContent;
     try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; }
-    catch (e) { const r = document.createRange(); r.selectNodeContents(b.previousElementSibling); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.textContent = 'Press Ctrl+C'; }
+    catch (e) { const r = document.createRange(); r.selectNodeContents(b.previousElementSibling); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.textContent = /mac/i.test(navigator.platform) ? 'Press ⌘C' : 'Press Ctrl+C'; }
     setTimeout(() => { b.textContent = 'Copy'; }, 1600);
   }));
 })();
@@ -712,6 +716,7 @@ Sessions analyzed: 40
     const next = t === 'dark' ? 'light' : 'dark'; b.setAttribute('aria-label', 'Switch to the ' + next + ' theme'); b.title = 'Switch to the ' + next + ' theme'; };
   b.addEventListener('click', () => set(root.dataset.theme === 'dark' ? 'light' : 'dark', true));
   set(root.dataset.theme === 'light' ? 'light' : 'dark', false);
+  addEventListener('vca-theme', e => set(e.detail, true)); // the demo's own light/dark button
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', e => { let saved = null; try { saved = localStorage.getItem('vca-site-theme'); } catch (x) {} if (!saved) set(e.matches ? 'light' : 'dark', false); });
 })();
 
@@ -728,6 +733,31 @@ Sessions analyzed: 40
   showSection(location.hash);
   const hd = document.querySelector('header'), onScroll = () => hd.classList.toggle('scrolled', scrollY > 40);
   addEventListener('scroll', onScroll, {passive: true}); onScroll();
+})();
+
+// #demo shows demo.html over this page, so the demo has its own link and needs nothing installed.
+(() => {
+  let frame = null, back = null;
+  const sync = () => {
+    const open = location.hash === '#demo';
+    if (open === !!frame) return;
+    if (open) {
+      back = document.activeElement;
+      frame = document.createElement('iframe');
+      frame.className = 'demo-frame'; frame.title = 'VCA demo'; frame.name = document.documentElement.dataset.theme; frame.allow = 'clipboard-write'; frame.src = 'demo.html';
+      frame.addEventListener('load', () => frame && frame.focus());
+      document.body.append(frame);
+    } else { frame.remove(); frame = null; if (back && back.focus) back.focus({preventScroll: true}); }
+    document.documentElement.classList.toggle('demo-open', open);
+    document.querySelectorAll('body > header, body > main, body > footer').forEach(e => { e.inert = open; });
+  };
+  addEventListener('message', e => {
+    if (!frame || e.source !== frame.contentWindow || !e.data) return;
+    const m = e.data.vcaDemo;
+    if (m === 'close') location.hash = '#top';
+    else if (m === 'dark' || m === 'light') dispatchEvent(new CustomEvent('vca-theme', {detail: m}));
+  });
+  addEventListener('hashchange', sync); sync();
 })();
 </script>
 </body>

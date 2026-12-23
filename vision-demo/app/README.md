@@ -36,7 +36,7 @@ the page tells users to click More info, then Run anyway.
 
 ## Public page
 
-`vision-demo/public/index.html` is the page a new user finds first: what VCA does, why it runs on your own computer, and the install steps for Windows, macOS and Linux. It's one static file with no dependencies, so it can be hosted anywhere (GitHub Pages, for example). To preview it locally:
+`vision-demo/public/index.html` is the page a new user finds first: what VCA does, why it runs on your own computer, and the install steps for Windows, macOS and Linux. It's a static page with no dependencies, so it can be hosted anywhere (GitHub Pages, for example). Its **Try the demo** button opens `demo.html` beside it: a design preview with example numbers, not a VCA feature. To preview it locally:
 
 ```
 python -m http.server 8795 --directory vision-demo/public
