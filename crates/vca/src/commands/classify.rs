@@ -298,6 +298,7 @@ fn print_plan(summary: &RunSummary, level: Level, config: &ClassifierConfig, mon
     );
     let unit_names = [
         ("turn", "user turns (task segmentation)"),
+        ("conversation", "conversation batches (task segmentation)"),
         ("exchange", "exchanges (feedback)"),
         ("task", "tasks (labels)"),
         ("task_completion", "tasks (completion turn)"),

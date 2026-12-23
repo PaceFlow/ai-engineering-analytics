@@ -4,6 +4,24 @@ Lessons from incidents and investigations that the code alone doesn't make obvio
 Add an entry when something cost real time to find. Keep each entry short: what happened,
 why, and the rule to follow now. Newest first.
 
+## Per-turn segmentation is too expensive to leave on, so trials skipped it (2026-12)
+
+**What happened:** the 22 Dec goal checker trial (40 goals, 79 requests) ran `--passes
+labels,completion` because per-turn segmentation would have added one request per user turn
+(about 320 more for 20 interactive sessions). Without it, a long session that drifted to other
+work was judged by its later work. The other common miss: finished work that ended waiting on
+the user's go or a description edit was called `partial`.
+
+**Why:** the segmentation request was built per turn so it could share the stage questions. On
+its own it repeats the conversation once per turn.
+
+**Rules:**
+- Segmentation without the stage pass asks once per conversation (`conversation` units, 30
+  turns per request). It cannot rejoin an earlier goal; the per-turn path still can.
+- Judge accuracy on a fixed goal list with expected labels (the PAC-102 list is attached to that issue).
+  Question wording changes move labels in both directions, so re-score all goals, not only the
+  ones that were wrong.
+
 ## A landed commit is not always the commit a release holds (2026-12)
 
 **What we found:** linking goal commits to releases (PAC-112), most goal commits that "landed"

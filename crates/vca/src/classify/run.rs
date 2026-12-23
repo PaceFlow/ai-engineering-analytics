@@ -19,15 +19,17 @@ use crate::classify::config::{Backend, ClassifierConfig};
 use crate::classify::heuristic::{task_unit_key, turn_unit_key};
 use crate::classify::questions::{
     QUESTION_SET_VERSION, SKILL_QUESTION_VERSION, completion_question, exchange_questions,
-    rework_question, skill_follow_through_question, task_assignment_question, task_label_questions,
-    turn_questions, work_start_question,
+    goal_shift_questions, rework_question, skill_follow_through_question, task_assignment_question,
+    task_label_questions, turn_questions, work_start_question,
 };
 use crate::classify::state::{
-    BuiltState, Level, TurnFacts, assignment_state, estimate_tokens, exchange_state, head_tail,
-    load_turns, redact, task_state, turn_option,
+    BuiltState, Level, TurnFacts, assignment_state, conversation_state, estimate_tokens,
+    exchange_state, head_tail, load_turns, redact, task_state, turn_option,
 };
 
 const MAX_COMPLETION_OPTIONS: usize = 250;
+/// User turns judged per batched segmentation request.
+const SEGMENT_BATCH_TURNS: usize = 30;
 
 #[derive(Debug, Clone)]
 pub struct SessionRef {
@@ -353,7 +355,11 @@ fn execute(
             if runner.stopped() {
                 break;
             }
-            changed |= runner.segment_session(session, turns, segment, options.passes.stages)?;
+            changed |= if segment && !options.passes.stages {
+                runner.segment_session_batched(session, turns)?
+            } else {
+                runner.segment_session(session, turns, segment, options.passes.stages)?
+            };
         }
         if changed && !options.dry_run {
             crate::insights::refresh_structure(conn)?;
@@ -393,25 +399,32 @@ fn execute(
                     }
                 }
             }
+            // Under a request cap, every conversation's first goal comes before later ones.
+            units.sort_by_key(|unit| unit.task.index);
             runner.prefetch_tasks(&units)?;
         }
+        let mut ordered = Vec::new();
         for (session, turns) in &selected {
             for task in load_tasks(conn, session)? {
-                if runner.stopped()
-                    && !runner.prefetched_tasks.contains(&task_unit_key(
-                        &session.provider,
-                        &session.session_id,
-                        task.index,
-                    ))
-                {
-                    continue;
-                }
-                if options.passes.labels {
-                    runner.label_task(session, turns, &task)?;
-                }
-                if options.passes.completion {
-                    runner.complete_task(session, turns, &task)?;
-                }
+                ordered.push((*session, turns, task));
+            }
+        }
+        ordered.sort_by_key(|(_, _, task)| task.index);
+        for (session, turns, task) in ordered {
+            if runner.stopped()
+                && !runner.prefetched_tasks.contains(&task_unit_key(
+                    &session.provider,
+                    &session.session_id,
+                    task.index,
+                ))
+            {
+                continue;
+            }
+            if options.passes.labels {
+                runner.label_task(session, turns, &task)?;
+            }
+            if options.passes.completion {
+                runner.complete_task(session, turns, &task)?;
             }
         }
     }
@@ -1815,6 +1828,97 @@ impl Runner<'_> {
             }
             assigned.push(choice);
         }
+        self.store_assignments(session, turns, assigned, &overrides, answered)
+    }
+
+    /// Segmentation without the per-turn stage questions: one request per
+    /// `SEGMENT_BATCH_TURNS` user turns asks, for each turn, whether it starts a
+    /// different goal. A new goal opens a new task; returning to an earlier
+    /// goal is not detected, so it opens a new task too. Returns whether stored
+    /// assignments changed.
+    fn segment_session_batched(
+        &mut self,
+        session: &SessionRef,
+        turns: &[TurnFacts],
+    ) -> Result<bool> {
+        let overrides: BTreeMap<i64, i64> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT turn_index, task_index FROM task_turn_assignment
+                 WHERE provider = ?1 AND session_id = ?2 AND source = 'override'",
+            )?;
+            stmt.query_map(params![session.provider, session.session_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        let judged: Vec<usize> = (1..turns.len())
+            .filter(|position| !overrides.contains_key(&turns[*position].index))
+            .collect();
+        let mut shifts: HashMap<i64, (String, Option<f64>)> = HashMap::new();
+        let mut answered = 0usize;
+        for (batch_number, batch) in judged.chunks(SEGMENT_BATCH_TURNS).enumerate() {
+            if self.stopped() {
+                break;
+            }
+            let indices: Vec<i64> = batch
+                .iter()
+                .map(|position| turns[*position].index)
+                .collect();
+            let key = format!("{}|{}|{batch_number}", session.provider, session.session_id);
+            let build = |level: Level| {
+                (
+                    conversation_state(turns, batch, level),
+                    goal_shift_questions(&indices),
+                )
+            };
+            let Some(asked) = self.ask("conversation", &key, &build)? else {
+                continue;
+            };
+            for index in &indices {
+                if let Some((answer, answer_band)) = asked.answers.get(&format!("turn_{index}")) {
+                    answered += 1;
+                    if matches!(*answer_band, "confident" | "tentative")
+                        && let Some(label) = answer.label.clone()
+                    {
+                        shifts.insert(*index, (label, answer.confidence));
+                    }
+                }
+            }
+        }
+        let mut assigned: Vec<(i64, Option<f64>)> = Vec::with_capacity(turns.len());
+        let mut next_task = overrides.values().copied().max().unwrap_or(0) + 1;
+        for (position, turn) in turns.iter().enumerate() {
+            if let Some(task) = overrides.get(&turn.index) {
+                assigned.push((*task, Some(1.0)));
+                continue;
+            }
+            if position == 0 {
+                assigned.push((0, None));
+                continue;
+            }
+            let previous = assigned[position - 1].0;
+            match shifts.get(&turn.index) {
+                Some((label, confidence)) if label == "new_goal" => {
+                    assigned.push((next_task, *confidence));
+                    next_task += 1;
+                }
+                Some((_, confidence)) => assigned.push((previous, *confidence)),
+                None => assigned.push((previous, None)),
+            }
+        }
+        self.store_assignments(session, turns, assigned, &overrides, answered)
+    }
+
+    /// Smooth, renumber and store one conversation's turn-to-task assignments.
+    /// Returns whether stored assignments changed.
+    fn store_assignments(
+        &mut self,
+        session: &SessionRef,
+        turns: &[TurnFacts],
+        mut assigned: Vec<(i64, Option<f64>)>,
+        overrides: &BTreeMap<i64, i64>,
+        answered: usize,
+    ) -> Result<bool> {
         if self.client.is_none() || answered == 0 {
             return Ok(false);
         }
@@ -2833,6 +2937,72 @@ mod tests {
     }
 
     #[test]
+    fn segmentation_without_stages_asks_once_per_conversation() -> Result<()> {
+        let (conn, session) = seeded()?;
+        let client = ScriptedClient::new(|request| {
+            let users: HashMap<String, String> = request.state["turns"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|turn| {
+                    (
+                        format!("turn_{}", turn["turn"]),
+                        turn["user"].as_str().unwrap_or("").to_string(),
+                    )
+                })
+                .collect();
+            Ok(canned_response(request, |name, _| {
+                let user = users.get(name).map(String::as_str).unwrap_or("");
+                if user.starts_with("Separate") || user.starts_with("Docs") {
+                    ("new_goal".into(), 0.9)
+                } else {
+                    ("same_goal".into(), 0.9)
+                }
+            }))
+        });
+        let passes = Passes {
+            segment: true,
+            feedback: false,
+            labels: false,
+            completion: false,
+            rework: false,
+            stages: false,
+            skills: false,
+            prs: false,
+            starts: false,
+        };
+        let summary = run(
+            &conn,
+            &client,
+            &config(),
+            std::slice::from_ref(&session),
+            &RunOptions {
+                passes,
+                ..options(1.0)
+            },
+        )?;
+        assert_eq!(summary.units.get("conversation"), Some(&1));
+        assert_eq!(summary.units.get("turn"), None);
+        assert_eq!(client.calls(), 1);
+        let rows: Vec<(i64, String)> = conn
+            .prepare(
+                "SELECT task_index, turn_list FROM derived_task
+                 WHERE session_id = 's1' ORDER BY task_index",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(
+            rows,
+            vec![
+                (0, "0".to_string()),
+                (1, "1,2".to_string()),
+                (2, "3".to_string()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn second_run_is_served_from_cache() -> Result<()> {
         let (conn, session) = seeded()?;
         let client = scripted();
@@ -2872,7 +3042,7 @@ mod tests {
             labels: false,
             completion: false,
             rework: false,
-            stages: false,
+            stages: true,
             skills: false,
             prs: false,
             starts: false,
