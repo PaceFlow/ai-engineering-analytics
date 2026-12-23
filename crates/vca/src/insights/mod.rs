@@ -7,6 +7,7 @@ pub mod daily;
 pub mod delivery;
 pub mod habits;
 pub mod investigation;
+pub mod lifecycle;
 pub mod observation;
 pub mod quota;
 pub mod relations;

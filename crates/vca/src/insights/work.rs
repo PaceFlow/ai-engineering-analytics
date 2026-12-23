@@ -948,6 +948,9 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
             work.state = "completed".into();
         } else if last.task.outcome.as_deref() == Some("abandoned_redirected") {
             work.state = "abandoned".into();
+        } else if let Some((state, verified)) = checker_state(&last.task) {
+            work.state = state.into();
+            work.verified = verified;
         }
         if !work.observed_activity {
             work.state = "unobserved".into();
@@ -995,6 +998,24 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
     }
     result.sort_by_key(|a| std::cmp::Reverse(a.started_at));
     Ok(result)
+}
+/// Goal state from the goal checker's (or your) outcome label on the latest
+/// task, for goals with no supported completion time. Heuristic labels never
+/// change the state: a raw commit or passing test is not goal evidence.
+/// A "completed" state here has no `completed_at`, so time-based reports
+/// (trends, daily) still count only supported completions.
+pub fn checker_state(task: &TaskRow) -> Option<(&'static str, bool)> {
+    if !matches!(task.outcome_source.as_deref(), Some("jev" | "override")) {
+        return None;
+    }
+    match task.outcome.as_deref()? {
+        "completed_verified" => Some(("completed", true)),
+        "completed_unverified" | "answered" => Some(("completed", false)),
+        "partial" | "stalled" => Some(("partial", false)),
+        "blocked_external" => Some(("blocked", false)),
+        "abandoned_redirected" => Some(("abandoned", false)),
+        _ => None,
+    }
 }
 struct CommitOutcome {
     committed_at: Option<i64>,
