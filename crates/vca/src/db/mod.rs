@@ -464,6 +464,7 @@ pub(crate) fn init_metadata_schema(conn: &Connection) -> Result<()> {
             reverted_later_flag       INTEGER NOT NULL DEFAULT 0,
             total_matched_ai_lines    INTEGER NOT NULL DEFAULT 0,
             commit_total_changed_lines INTEGER NOT NULL DEFAULT 0,
+            reverted_at               TEXT,
             PRIMARY KEY(repo_root, commit_sha),
             CHECK (heavy_ai_flag IN (0,1)),
             CHECK (merged_to_mainline_flag IN (0,1)),
@@ -697,6 +698,7 @@ pub(crate) fn init_metadata_schema(conn: &Connection) -> Result<()> {
         "ALTER TABLE event_task_session ADD COLUMN minutes_to_first_accepted_change REAL;",
         "ALTER TABLE fact_github_sync_state ADD COLUMN last_issue_scan_at TEXT;",
         "ALTER TABLE fact_github_pull_request ADD COLUMN removed_hashes_complete_flag INTEGER;",
+        "ALTER TABLE event_commit_outcome ADD COLUMN reverted_at TEXT;",
     ] {
         add_column_if_missing(conn, statement)?;
     }

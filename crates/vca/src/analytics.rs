@@ -502,6 +502,8 @@ struct IssueLinkedBugSignalCandidate {
 #[derive(Debug, Clone)]
 struct DerivedCommitEvent {
     reverted_later: bool,
+    /// When the first later revert of this commit was committed.
+    reverted_at: Option<DateTime<Utc>>,
     merged_to_mainline: bool,
     mainline_reached_at: Option<DateTime<Utc>>,
     budget: PathHashCounts,
@@ -1149,8 +1151,8 @@ pub fn refresh_commit_events(
     let mut insert_outcome = tx.prepare_cached(
         "INSERT INTO event_commit_outcome (
             repo_root, repo_key, commit_sha, commit_time, mainline_reached_at, heavy_ai_flag, merged_to_mainline_flag,
-            reverted_later_flag, total_matched_ai_lines, commit_total_changed_lines
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            reverted_later_flag, total_matched_ai_lines, commit_total_changed_lines, reverted_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
     let mut insert_churn = tx.prepare_cached(
         "INSERT INTO event_commit_churn (
@@ -1227,7 +1229,11 @@ pub fn refresh_commit_events(
                 event.merged_to_mainline as i64,
                 event.reverted_later as i64,
                 commit.matched_total_lines,
-                commit.commit_total_lines
+                commit.commit_total_lines,
+                event
+                    .reverted_at
+                    .as_ref()
+                    .map(|value| value.to_rfc3339_opts(SecondsFormat::Millis, true))
             ])?;
 
             insert_churn.execute(params![
@@ -3194,10 +3200,11 @@ fn derive_commit_events_from_preloaded(
             &commit.commit_sha,
         );
         let budget_total = budget_total(&budget);
-        let reverted_later = revert_map
+        let reverted_at = revert_map
             .get(&commit.commit_sha)
-            .map(|revert_ts| *revert_ts > commit.commit_time)
-            .unwrap_or(false);
+            .copied()
+            .filter(|revert_ts| *revert_ts > commit.commit_time);
+        let reverted_later = reverted_at.is_some();
         let merged_to_mainline = if mainline_commit_set.contains(&commit.commit_sha) {
             true
         } else {
@@ -3215,6 +3222,7 @@ fn derive_commit_events_from_preloaded(
             commit.commit_sha.clone(),
             DerivedCommitEvent {
                 reverted_later,
+                reverted_at,
                 merged_to_mainline,
                 mainline_reached_at,
                 budget,
@@ -4577,6 +4585,7 @@ mod tests {
     fn derived_event(merged_to_mainline: bool) -> DerivedCommitEvent {
         DerivedCommitEvent {
             reverted_later: false,
+            reverted_at: None,
             merged_to_mainline,
             mainline_reached_at: None,
             budget: PathHashCounts::new(),
@@ -5133,6 +5142,7 @@ mod tests {
             "cafef00d".into(),
             DerivedCommitEvent {
                 reverted_later: false,
+                reverted_at: None,
                 merged_to_mainline: true,
                 mainline_reached_at: Some(commit_time),
                 budget: PathHashCounts::new(),

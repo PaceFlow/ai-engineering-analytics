@@ -137,6 +137,10 @@ pub struct WorkItem {
     pub pull_requests: Vec<super::delivery::PrEvidence>,
     /// Commits are delivery evidence kept beside completion; they never complete the goal.
     pub code: CodeOutcome,
+    /// Later tasks in other goals that changed this goal's AI-written lines
+    /// (`touches_earlier_ai_lines`, as `vca rework` lists them).
+    #[serde(skip)]
+    pub later_ai_rework: Vec<crate::explore::rework::RelationRow>,
 }
 /// How far the goal's committed code got.
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -147,6 +151,9 @@ pub struct CodeOutcome {
     pub first_committed_at: Option<i64>,
     /// When the last landed commit reached the mainline.
     pub last_landed_at: Option<i64>,
+    /// The goal's commit SHAs, for reports that join more facts per commit.
+    #[serde(skip)]
+    pub shas: Vec<String>,
 }
 impl WorkItem {
     pub fn cycle_minutes(&self) -> Option<f64> {
@@ -769,22 +776,24 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
     // continuation/reopens work_relation rows used for goal membership above.
     // A goal whose work merely reworks earlier AI-authored code is "rework",
     // overriding whatever feature/defect/chore the task-level classifier said.
-    let reworked_tasks: BTreeSet<(String, String, i64)> =
-        crate::explore::rework::relations(conn, &Filters::default())?
-            .into_iter()
-            .filter(|r| {
-                matches!(
-                    r.relation_kind.as_str(),
-                    "touches_earlier_ai_lines" | "same_branch_followup"
-                )
-            })
-            .filter(|r| {
-                r.rework_kind
-                    .as_deref()
-                    .is_some_and(|kind| kind != "unclear")
-            })
-            .map(|r| r.to)
-            .collect();
+    let rework: Vec<_> = crate::explore::rework::relations(conn, &Filters::default())?
+        .into_iter()
+        .filter(|r| {
+            matches!(
+                r.relation_kind.as_str(),
+                "touches_earlier_ai_lines" | "same_branch_followup"
+            )
+        })
+        .collect();
+    let reworked_tasks: BTreeSet<(String, String, i64)> = rework
+        .iter()
+        .filter(|r| {
+            r.rework_kind
+                .as_deref()
+                .is_some_and(|kind| kind != "unclear")
+        })
+        .map(|r| r.to.clone())
+        .collect();
     let mut result = Vec::new();
     for (id, mut members) in grouped {
         members.sort_by(|a, b| {
@@ -855,6 +864,7 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
             execution_outcomes: vec![],
             pull_requests: vec![],
             code: CodeOutcome::default(),
+            later_ai_rework: vec![],
         };
         for member in &members {
             let t = &member.task;
@@ -948,10 +958,32 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
             work.state = "completed".into();
         } else if last.task.outcome.as_deref() == Some("abandoned_redirected") {
             work.state = "abandoned".into();
+        } else if let Some((state, verified)) = checker_state(&last.task) {
+            work.state = state.into();
+            work.verified = verified;
         }
         if !work.observed_activity {
             work.state = "unobserved".into();
         }
+        let keys: BTreeSet<(String, String, i64)> = members
+            .iter()
+            .map(|m| {
+                (
+                    m.task.provider.clone(),
+                    m.task.session_id.clone(),
+                    m.task.task_index,
+                )
+            })
+            .collect();
+        work.later_ai_rework = rework
+            .iter()
+            .filter(|r| {
+                r.relation_kind == "touches_earlier_ai_lines"
+                    && keys.contains(&r.from)
+                    && !keys.contains(&r.to)
+            })
+            .cloned()
+            .collect();
         work.members = members;
         result.push(work);
     }
@@ -968,6 +1000,7 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
                 continue;
             };
             let outcome = &mut work.code;
+            outcome.shas.push(sha.clone());
             outcome.commits += 1;
             outcome.first_committed_at = outcome
                 .first_committed_at
@@ -995,6 +1028,24 @@ pub fn items(conn: &Connection) -> Result<Vec<WorkItem>> {
     }
     result.sort_by_key(|a| std::cmp::Reverse(a.started_at));
     Ok(result)
+}
+/// Goal state from the goal checker's (or your) outcome label on the latest
+/// task, for goals with no supported completion time. Heuristic labels never
+/// change the state: a raw commit or passing test is not goal evidence.
+/// A "completed" state here has no `completed_at`, so time-based reports
+/// (trends, daily) still count only supported completions.
+pub fn checker_state(task: &TaskRow) -> Option<(&'static str, bool)> {
+    if !matches!(task.outcome_source.as_deref(), Some("jev" | "override")) {
+        return None;
+    }
+    match task.outcome.as_deref()? {
+        "completed_verified" => Some(("completed", true)),
+        "completed_unverified" | "answered" => Some(("completed", false)),
+        "partial" | "stalled" => Some(("partial", false)),
+        "blocked_external" => Some(("blocked", false)),
+        "abandoned_redirected" => Some(("abandoned", false)),
+        _ => None,
+    }
 }
 struct CommitOutcome {
     committed_at: Option<i64>,

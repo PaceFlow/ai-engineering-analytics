@@ -1,6 +1,6 @@
 //! Public work, changes and trend commands, shared by both products.
 use crate::insights::{
-    setup,
+    lifecycle, setup,
     trends::{self, Options, Report, Scope},
     work,
 };
@@ -94,6 +94,7 @@ impl TrendsArgs {
         })
     }
 }
+const LIFECYCLE_AFTER_HELP: &str = "Examples:\n  vca work lifecycle                  # outcomes, survival, cost per surviving goal, coverage\n  vca work lifecycle --list --all-projects\n  vca work lifecycle --outcome done_verified --json\n\nOutcome: a supported completion first, then the latest task's outcome label from the goal checker\n(`jev`), your override, or the local heuristic; the source is shown.\nSurvived (7 and 30 days): done, its code landed, and in that window after landing it was not\nreverted, drew no bug-fix commit from outside the goal, no later AI defect correction, and (30 days\nonly) most AI lines were not removed. Fixes and changes before landing, and the goal's own fixups,\ndo not count. Until 30 days have passed the summary flag uses the 7-day verdict; landings under\n7 days old are undecided.\nCost per surviving goal = all spend in the group / goals that survived. \"By tool\" and \"by model\"\nput each goal's whole cost under its primary tool and model (the one with the most cost, or tokens\nwhen unpriced); a goal that used several models is not split.";
 #[derive(Debug, Clone, Args)]
 pub struct WorkArgs {
     #[command(flatten)]
@@ -104,6 +105,19 @@ pub struct WorkArgs {
 #[derive(Debug, Clone, Subcommand)]
 pub enum WorkCommand {
     List,
+    /// One record per goal: outcome, cost, commits, PRs, landing, release and 30-day survival
+    #[command(after_help = LIFECYCLE_AFTER_HELP)]
+    Lifecycle {
+        /// Also list every goal, one line each
+        #[arg(long)]
+        list: bool,
+        /// Only goals with this outcome (done_verified, done_unverified, partial, abandoned, blocked, unknown)
+        #[arg(long)]
+        outcome: Option<String>,
+        /// Do not read release tags from local git repositories
+        #[arg(long)]
+        no_tags: bool,
+    },
     Show {
         id: String,
         #[arg(long)]
@@ -416,6 +430,160 @@ fn envelope<T: serde::Serialize>(
         serde_json::json!({"schema_version":1,"metric_version":trends::METRIC_VERSION,"data_cutoff":chrono::Utc::now().to_rfc3339(),"timezone":tz.name(),"scope":scope,"period_boundaries":null,"provenance":{"classification_version":crate::classify::questions::QUESTION_SET_VERSION},"coverage":{"saved_decisions_needing_review":review_decisions},"warnings":warning.into_iter().collect::<Vec<_>>(),"data":data}),
     )
 }
+pub fn lifecycle_text(s: &lifecycle::Summary, rows: Option<&[lifecycle::GoalLifecycle]>) -> String {
+    use crate::explore::format::usd;
+    use std::fmt::Write;
+    let mut out = String::new();
+    let counts = |m: &std::collections::BTreeMap<String, usize>| {
+        m.iter()
+            .map(|(k, v)| format!("{k} {v}"))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    let _ = writeln!(
+        out,
+        "Goal lifecycle · {} goals · {}",
+        s.goals,
+        usd(s.overall.cost_usd)
+    );
+    let _ = writeln!(out, "Outcome:  {}", counts(&s.by_outcome));
+    let _ = writeln!(out, "State:    {}", counts(&s.by_state));
+    let _ = writeln!(
+        out,
+        "Survived: {} yes · {} no · {} undecided · cost per surviving goal {}",
+        s.survived,
+        s.not_survived,
+        s.undecided,
+        usd(s.overall.cost_per_surviving_goal)
+    );
+    if !s.not_survived_reasons.is_empty() {
+        let _ = writeln!(out, "Not survived: {}", counts(&s.not_survived_reasons));
+    }
+    for (title, groups) in [
+        ("tool", &s.by_tool),
+        ("model", &s.by_model),
+        ("work kind", &s.by_work_kind),
+        ("repo", &s.by_repo),
+    ] {
+        let _ = writeln!(
+            out,
+            "\nBy {title:<10}                          Goals  Done  Code Landed Survived     Cost  Per surviving"
+        );
+        for g in groups.iter().take(12) {
+            let key: String = if g.key.chars().count() > 40 {
+                let tail: String = g
+                    .key
+                    .chars()
+                    .rev()
+                    .take(39)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                format!("…{tail}")
+            } else {
+                g.key.clone()
+            };
+            let _ = writeln!(
+                out,
+                "  {key:<40} {:>5} {:>5} {:>5} {:>6} {:>8} {:>8} {:>14}",
+                g.goals,
+                g.done,
+                g.with_code,
+                g.landed,
+                g.survived,
+                usd(g.cost_usd),
+                usd(g.cost_per_surviving_goal)
+            );
+        }
+        if groups.len() > 12 {
+            let _ = writeln!(out, "  … {} more (use --json)", groups.len() - 12);
+        }
+    }
+    let c = &s.coverage;
+    let _ = writeln!(out, "\nCoverage (goals with each field, of {})", c.goals);
+    let _ = writeln!(out, "  outcome source: {}", counts(&c.outcome_by_source));
+    let _ = writeln!(
+        out,
+        "  cost {} · tokens {} · cost to completion {} · commits {} · PR lookup {} · PR {} · merged PR {} · landed {} · released {} · survival decided {}",
+        c.with_cost,
+        c.with_tokens,
+        c.with_cost_to_completion,
+        c.with_commits,
+        c.with_pr_lookup,
+        c.with_pull_request,
+        c.with_merged_pull_request,
+        c.landed,
+        c.released,
+        c.survival_decided
+    );
+    let r = &s.reconcile;
+    let _ = writeln!(
+        out,
+        "\nReconcile: {} tasks · vca tasks cost {} · goal cost {} · commits {}/{} landed {}/{} reverted {}/{} (lifecycle/vca work) · {} later AI tasks in other goals changed these goals' lines within 30 days of landing (vca rework)",
+        r.tasks,
+        usd(r.task_cost_usd),
+        usd(r.goal_cost_usd),
+        r.commits,
+        r.work_commits,
+        r.landed_commits,
+        r.work_landed_commits,
+        r.reverted_commits,
+        r.work_reverted_commits,
+        r.ai_rework_after_landing_30d
+    );
+    if s.goals > 0 && !c.outcome_by_source.contains_key("jev") {
+        let _ = writeln!(
+            out,
+            "\nNo goal has a goal-checker outcome yet, so states stay open and outcomes come from local heuristics.\nTurn it on with `vca classify auto enable` (or `paceflow classify auto enable`)."
+        );
+    }
+    if let Some(rows) = rows {
+        let _ = writeln!(out);
+        for g in rows {
+            let survived = match g.survived {
+                Some(true) => "survived",
+                Some(false) => "not survived",
+                None => "undecided",
+            };
+            let _ = writeln!(
+                out,
+                "{} {} ({}) · {} · {} · {}/{} landed{}{} · {}: {} · {}",
+                &g.goal_id[..g.goal_id.len().min(8)],
+                g.outcome,
+                g.outcome_source,
+                g.primary_tool.as_deref().unwrap_or("-"),
+                usd(g.cost_usd),
+                g.landed_commits,
+                g.commits,
+                if g.pull_requests.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " · PR {}",
+                        g.pull_requests
+                            .iter()
+                            .map(|p| format!(
+                                "#{}{}",
+                                p.number,
+                                if p.merged { " merged" } else { "" }
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                },
+                g.released
+                    .as_ref()
+                    .map(|r| format!(" · released {}", r.via))
+                    .unwrap_or_default(),
+                survived,
+                g.survival_reason,
+                g.title.chars().take(80).collect::<String>()
+            );
+        }
+    }
+    out
+}
 /// Landing is reported next to the goal's state, never in place of it.
 fn code_status(code: &work::CodeOutcome) -> String {
     if code.commits == 0 {
@@ -505,6 +673,37 @@ pub fn run_work(args: WorkArgs) -> Result<()> {
                     );
                 }
                 println!("{}", work_summary_line(&summary));
+            }
+        }
+        WorkCommand::Lifecycle {
+            list,
+            outcome,
+            no_tags,
+        } => {
+            let items: Vec<_> = work::items(&conn)?
+                .into_iter()
+                .filter(|w| scope.includes(w))
+                .collect();
+            let opts = lifecycle::Options {
+                now_ms: chrono::Utc::now().timestamp_millis(),
+                git_tags: !no_tags,
+            };
+            let rows: Vec<_> = lifecycle::records(&conn, &items, &opts)?
+                .into_iter()
+                .filter(|r| outcome.as_ref().is_none_or(|o| &r.outcome == o))
+                .collect();
+            let summary = lifecycle::summarize(&rows, &items);
+            if args.scope.json {
+                let data = serde_json::json!({"summary": summary, "goals": rows});
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&envelope(&conn, &scope, data)?)?
+                );
+            } else {
+                print!(
+                    "{}",
+                    lifecycle_text(&summary, list.then_some(rows.as_slice()))
+                );
             }
         }
         WorkCommand::Show {

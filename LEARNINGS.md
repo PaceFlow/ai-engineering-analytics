@@ -4,6 +4,17 @@ Lessons from incidents and investigations that the code alone doesn't make obvio
 Add an entry when something cost real time to find. Keep each entry short: what happened,
 why, and the rule to follow now. Newest first.
 
+## Every task has an outcome label, but most are not from the goal checker (2026-12)
+
+**What happened:** `vca work` showed 1,236 of 1,239 goals as `open` (PAC-111). The goals looked
+classified: every task had an `outcome` label in `view_label_effective`. But all of them had source
+`heuristic`; the goal checker had never run on that machine (no `classifier_run` rows, no `jev`
+labels). Goal state ignored them on purpose, because a commit or a passing test is not goal evidence
+(`raw_validation_does_not_close_work_without_goal_evidence`).
+
+**Rule:** check `source` before reading a label as the goal checker's. Goal state now follows
+`jev` and `override` outcomes only (`work::checker_state`); heuristic outcomes fill the lifecycle
+outcome, marked `heuristic`, and `vca work lifecycle` says when no goal has a checker outcome.
 ## An env guard restored after its lock is a race; a stuck CI job may never have started (2026-12)
 
 **What happened:** `codex_sees_only_its_login_in_a_private_home` failed once on Linux CI
