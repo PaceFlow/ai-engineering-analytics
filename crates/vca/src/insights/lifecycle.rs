@@ -4,8 +4,10 @@
 //! checker), its commits and PRs (`vca delivery`), and what happened to its
 //! code afterwards (`vca quality`, `vca rework`) were all recorded, but never
 //! joined per goal. So "what did this goal cost, and did its code survive?"
-//! had no answer. This module joins them. It reads only local tables and,
-//! when the repository is still on disk, local git tags.
+//! had no answer. This module joins them. It reads only local tables. PR,
+//! release and deployment data come from `goal_delivery`, rebuilt from local
+//! git first unless the caller asks not to.
+use super::goal_delivery::GoalDelivery;
 use super::structure::parse_ts;
 use super::work::WorkItem;
 use anyhow::Result;
@@ -51,7 +53,7 @@ pub struct GoalLifecycle {
     pub first_committed_at: Option<String>,
     pub landed_at: Option<String>,
     pub pull_requests: Vec<PullRequestRef>,
-    /// Commits whose GitHub PR lookup finished (found a PR or found none).
+    /// Commits whose PR is known: a PR was found, or GitHub confirmed there is none.
     pub pr_lookups: usize,
     pub released: Option<Release>,
     pub survival: Survival,
@@ -76,7 +78,8 @@ pub struct PullRequestRef {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Release {
     pub at: Option<String>,
-    /// `tag:<name>` or `deploy:<id>`
+    /// `tag:<name>`, `release:<tag>` (a GitHub release), `main_merge:<branch>`
+    /// (staging merged into main in a repository without tags) or `deploy:<id>`.
     pub via: String,
 }
 
@@ -120,24 +123,24 @@ pub struct CommitFacts {
     pub ai_lines_landed: i64,
     pub ai_lines_removed: i64,
     pub churn_window_days: Option<i64>,
-    pub pr_lookup_done: bool,
-    pub pr: Option<PullRequestRef>,
-    pub tag: Option<(String, Option<i64>)>,
 }
 
 /// Everything the records are built from, loaded once.
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
     pub commits: BTreeMap<String, CommitFacts>,
+    /// PR, release and deployment per goal id, from `goal_delivery::for_goals`.
+    pub delivery: BTreeMap<String, GoalDelivery>,
 }
 
 pub struct Options {
     pub now_ms: i64,
-    /// Read release tags from local git repositories.
-    pub git_tags: bool,
+    /// Rebuild the goal PR, release and deployment links from local git before
+    /// reading them. When off, the links from the last ingest are used.
+    pub refresh_delivery: bool,
 }
 
-pub fn load_facts(conn: &Connection, git_tags: bool) -> Result<Facts> {
+pub fn load_facts(conn: &Connection, refresh_delivery: bool) -> Result<Facts> {
     let mut facts = Facts::default();
     let mut q = conn.prepare(
         "SELECT o.commit_sha, MIN(o.repo_root), MIN(o.commit_time),
@@ -172,7 +175,6 @@ pub fn load_facts(conn: &Connection, git_tags: bool) -> Result<Facts> {
                 ai_lines_removed: r.get::<_, Option<i64>>(8)?.unwrap_or(0),
                 churn_window_days: r.get(9)?,
                 reverted_at: ts(r.get(10)?),
-                ..CommitFacts::default()
             },
         ))
     })?;
@@ -180,125 +182,11 @@ pub fn load_facts(conn: &Connection, git_tags: bool) -> Result<Facts> {
         let (sha, commit) = row?;
         facts.commits.insert(sha, commit);
     }
-    // A commit stored for several clones has one PR lookup per clone; prefer a found PR.
-    let mut q = conn.prepare(
-        "SELECT commit_sha, repo_key, lookup_status, pr_number, pr_merged_flag, pr_merged_at
-         FROM event_commit_pr_outcome
-         ORDER BY commit_sha, pr_number IS NULL, pr_merged_flag DESC",
-    )?;
-    let rows = q.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, Option<String>>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, Option<i64>>(3)?,
-            r.get::<_, i64>(4)? != 0,
-            r.get::<_, Option<String>>(5)?,
-        ))
-    })?;
-    for row in rows {
-        let (sha, repo_key, status, number, merged, merged_at) = row?;
-        let Some(commit) = facts.commits.get_mut(&sha) else {
-            continue;
-        };
-        commit.pr_lookup_done |= status == "completed";
-        if commit.pr.is_none()
-            && let Some(number) = number
-        {
-            commit.pr = Some(PullRequestRef {
-                repo_key,
-                number,
-                merged,
-                merged_at,
-            });
-        }
+    if refresh_delivery {
+        super::goal_delivery::refresh(conn)?;
     }
-    if git_tags {
-        read_tags(&mut facts);
-    }
+    facts.delivery = super::goal_delivery::for_goals(conn)?;
     Ok(facts)
-}
-
-/// The earliest tag that contains each landed commit, from local git only.
-/// Repositories that are gone from disk are skipped.
-fn read_tags(facts: &mut Facts) {
-    let mut by_repo: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (sha, commit) in &facts.commits {
-        if commit.landed_at.is_some() {
-            by_repo
-                .entry(commit.repo_root.clone())
-                .or_default()
-                .push(sha.clone());
-        }
-    }
-    for (repo, shas) in by_repo {
-        if !std::path::Path::new(&repo).join(".git").exists() {
-            continue;
-        }
-        let Some(dates) = tag_dates(&repo) else {
-            continue;
-        };
-        if dates.is_empty() {
-            continue;
-        }
-        for chunk in shas.chunks(500) {
-            let Ok(out) = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["name-rev", "--tags", "--name-only"])
-                .args(chunk)
-                .output()
-            else {
-                continue;
-            };
-            if !out.status.success() {
-                continue;
-            }
-            let text = String::from_utf8_lossy(&out.stdout);
-            for (sha, name) in chunk.iter().zip(text.lines()) {
-                let tag = name
-                    .trim()
-                    .trim_start_matches("tags/")
-                    .split(['~', '^'])
-                    .next()
-                    .unwrap_or("");
-                if tag.is_empty() || tag == "undefined" {
-                    continue;
-                }
-                if let Some(commit) = facts.commits.get_mut(sha) {
-                    commit.tag = Some((tag.to_string(), dates.get(tag).copied().flatten()));
-                }
-            }
-        }
-    }
-}
-
-fn tag_dates(repo: &str) -> Option<BTreeMap<String, Option<i64>>> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args([
-            "for-each-ref",
-            "refs/tags",
-            "--format=%(refname:short)%09%(creatordate:unix)",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|line| {
-                let (name, secs) = line.split_once('\t')?;
-                Some((
-                    name.to_string(),
-                    secs.trim().parse::<i64>().ok().map(|s| s * 1000),
-                ))
-            })
-            .collect(),
-    )
 }
 
 fn rfc3339(ms: Option<i64>) -> Option<String> {
@@ -412,8 +300,20 @@ pub fn build(w: &WorkItem, facts: &Facts, opts: &Options) -> GoalLifecycle {
     let landed_at = landed.iter().filter_map(|c| c.landed_at).max();
     let reverted_commits = commits.iter().filter(|c| c.reverted).count();
 
-    let mut pull_requests: BTreeSet<PullRequestRef> =
-        commits.iter().filter_map(|c| c.pr.clone()).collect();
+    let delivery = facts.delivery.get(&w.id);
+    let delivered = delivery.map(|d| d.commits.as_slice()).unwrap_or_default();
+    let mut pull_requests: BTreeSet<PullRequestRef> = delivered
+        .iter()
+        .filter_map(|c| {
+            let pr = c.pr.as_ref()?;
+            Some(PullRequestRef {
+                repo_key: Some(c.repo_key.clone()),
+                number: pr.number,
+                merged: pr.state == "merged",
+                merged_at: pr.merged_at.clone(),
+            })
+        })
+        .collect();
     for e in &w.pull_requests {
         pull_requests.insert(PullRequestRef {
             repo_key: Some(e.pr.repo_key.clone()),
@@ -433,18 +333,34 @@ pub fn build(w: &WorkItem, facts: &Facts, opts: &Options) -> GoalLifecycle {
         .rev()
         .collect();
 
-    let tag_release = landed
+    let tag_release = delivered
         .iter()
-        .filter_map(|c| c.tag.as_ref())
-        .min_by_key(|(_, at)| at.unwrap_or(i64::MAX))
-        .map(|(name, at)| (*at, format!("tag:{name}")));
-    let deploy_release = w
-        .pull_requests
+        .filter_map(|c| c.release.as_ref())
+        .map(|r| {
+            let kind = match r.kind.as_str() {
+                "github_release" => "release",
+                "main_merge" => "main_merge",
+                _ => "tag",
+            };
+            (
+                r.at.as_deref().and_then(parse_ts),
+                format!("{kind}:{}", r.tag),
+            )
+        })
+        .min_by_key(|(at, _)| at.unwrap_or(i64::MAX));
+    // Deployments matched to the goal's commits, and those recorded on its linked PRs.
+    let deploy_release = delivered
         .iter()
-        .flat_map(|e| e.deployments.iter())
-        .filter(|d| d.status == "success" && d.rollback_of.is_none())
-        .min_by(|a, b| a.occurred_at.cmp(&b.occurred_at))
-        .map(|d| (parse_ts(&d.occurred_at), format!("deploy:{}", d.id)));
+        .filter_map(|c| c.deployment.as_ref())
+        .map(|d| (parse_ts(&d.at), format!("deploy:{}", d.id)))
+        .chain(
+            w.pull_requests
+                .iter()
+                .flat_map(|e| e.deployments.iter())
+                .filter(|d| d.status == "success" && d.rollback_of.is_none())
+                .map(|d| (parse_ts(&d.occurred_at), format!("deploy:{}", d.id))),
+        )
+        .min_by_key(|(at, _)| at.unwrap_or(i64::MAX));
     let released = [tag_release, deploy_release]
         .into_iter()
         .flatten()
@@ -566,7 +482,7 @@ pub fn build(w: &WorkItem, facts: &Facts, opts: &Options) -> GoalLifecycle {
         reverted_commits,
         first_committed_at: rfc3339(first_committed_at),
         landed_at: rfc3339(landed_at),
-        pr_lookups: commits.iter().filter(|c| c.pr_lookup_done).count(),
+        pr_lookups: delivered.iter().filter(|c| c.pr_state != "unknown").count(),
         pull_requests,
         released,
         survival,
@@ -630,7 +546,7 @@ pub fn records(
     items: &[WorkItem],
     opts: &Options,
 ) -> Result<Vec<GoalLifecycle>> {
-    let facts = load_facts(conn, opts.git_tags)?;
+    let facts = load_facts(conn, opts.refresh_delivery)?;
     let mut rows: Vec<GoalLifecycle> = items.iter().map(|w| build(w, &facts, opts)).collect();
     // Group worktrees and per-issue workdirs under their repository.
     for row in &mut rows {

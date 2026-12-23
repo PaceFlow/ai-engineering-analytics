@@ -114,7 +114,7 @@ pub enum WorkCommand {
         /// Only goals with this outcome (done_verified, done_unverified, partial, abandoned, blocked, unknown)
         #[arg(long)]
         outcome: Option<String>,
-        /// Do not read release tags from local git repositories
+        /// Do not rebuild PR and release links from local git; use the links from the last ingest
         #[arg(long)]
         no_tags: bool,
     },
@@ -686,7 +686,7 @@ pub fn run_work(args: WorkArgs) -> Result<()> {
                 .collect();
             let opts = lifecycle::Options {
                 now_ms: chrono::Utc::now().timestamp_millis(),
-                git_tags: !no_tags,
+                refresh_delivery: !no_tags,
             };
             let rows: Vec<_> = lifecycle::records(&conn, &items, &opts)?
                 .into_iter()

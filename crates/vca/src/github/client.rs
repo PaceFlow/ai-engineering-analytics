@@ -5,6 +5,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::github::types::{
     GitHubRepo, IssueRecord, IssueTimelineEvent, PullRequestFileRecord, PullRequestRecord,
+    ReleaseRecord,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +64,15 @@ pub trait GitHubApi {
     ) -> impl std::future::Future<
         Output = std::result::Result<Vec<PullRequestFileRecord>, GitHubApiError>,
     > + Send;
+
+    /// Published GitHub releases. Drafts are left out; they ship nothing.
+    fn fetch_releases(
+        &self,
+        _repo: &GitHubRepo,
+    ) -> impl std::future::Future<Output = std::result::Result<Vec<ReleaseRecord>, GitHubApiError>> + Send
+    {
+        async { Ok(Vec::new()) }
+    }
 }
 
 #[derive(Clone)]
@@ -98,8 +108,11 @@ impl ReqwestGitHubApi {
             HeaderValue::from_static("2022-11-28"),
         );
 
+        // Bounded so a stalled connection cannot hang ingest.
         let client = reqwest::Client::builder()
             .default_headers(headers)
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
             .build()
             .context("build GitHub HTTP client")?;
 
@@ -283,6 +296,43 @@ impl GitHubApi for ReqwestGitHubApi {
             .await?;
         Ok(files.into_iter().map(Into::into).collect())
     }
+
+    async fn fetch_releases(
+        &self,
+        repo: &GitHubRepo,
+    ) -> std::result::Result<Vec<ReleaseRecord>, GitHubApiError> {
+        let releases = self
+            .fetch_paginated_json::<ReleaseResponse, _>(|page| {
+                let mut url =
+                    self.build_url(&format!("/repos/{}/{}/releases", repo.owner, repo.name))?;
+                url.query_pairs_mut()
+                    .append_pair("per_page", &Self::PAGE_SIZE.to_string())
+                    .append_pair("page", &page.to_string());
+                Ok(url)
+            })
+            .await?;
+        Ok(releases
+            .into_iter()
+            .filter(|r| !r.draft.unwrap_or(false))
+            .map(|r| ReleaseRecord {
+                tag: r.tag_name,
+                name: r.name.filter(|n| !n.is_empty()),
+                published_at: r.published_at,
+                html_url: r.html_url,
+                prerelease: r.prerelease.unwrap_or(false),
+            })
+            .collect())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleaseResponse {
+    tag_name: String,
+    name: Option<String>,
+    draft: Option<bool>,
+    prerelease: Option<bool>,
+    published_at: Option<String>,
+    html_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -295,6 +345,7 @@ struct PullRequestResponse {
     closed_at: Option<String>,
     merged_at: Option<String>,
     html_url: Option<String>,
+    merge_commit_sha: Option<String>,
     base: PullRequestBranchRef,
     head: PullRequestBranchRef,
 }
@@ -318,6 +369,7 @@ impl From<PullRequestResponse> for PullRequestRecord {
             base_ref: value.base.git_ref,
             head_ref: value.head.git_ref,
             html_url: value.html_url,
+            merge_commit_sha: value.merge_commit_sha,
         }
     }
 }

@@ -323,6 +323,7 @@ pub(crate) fn init_metadata_schema(conn: &Connection) -> Result<()> {
             head_ref     TEXT,
             html_url     TEXT,
             removed_hashes_complete_flag INTEGER,
+            merge_commit_sha TEXT,
             PRIMARY KEY(repo_key, pr_number),
             CHECK (draft_flag IN (0,1)),
             CHECK (removed_hashes_complete_flag IN (0,1))
@@ -699,6 +700,7 @@ pub(crate) fn init_metadata_schema(conn: &Connection) -> Result<()> {
         "ALTER TABLE fact_github_sync_state ADD COLUMN last_issue_scan_at TEXT;",
         "ALTER TABLE fact_github_pull_request ADD COLUMN removed_hashes_complete_flag INTEGER;",
         "ALTER TABLE event_commit_outcome ADD COLUMN reverted_at TEXT;",
+        "ALTER TABLE fact_github_pull_request ADD COLUMN merge_commit_sha TEXT;",
     ] {
         add_column_if_missing(conn, statement)?;
     }

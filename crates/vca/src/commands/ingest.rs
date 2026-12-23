@@ -367,6 +367,9 @@ pub fn run_for(verbose: bool, args: IngestArgs, context: crate::app::AppContext)
     } else if verbose && github_summary.repos_considered > 0 {
         println!("\nSkipping re-materialization: GitHub sync produced no commit evidence changes");
     }
+    if let Err(error) = crate::insights::goal_delivery::refresh(&db) {
+        eprintln!("Goal PR/release links incomplete: {error}");
+    }
     if let Some(status) = compact_github_status {
         println!("{status}");
     }

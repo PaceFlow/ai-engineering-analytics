@@ -1384,7 +1384,7 @@ fn lifecycle_records_judge_survival_per_goal() -> Result<()> {
     facts.commits.insert("d1".into(), unlanded);
     let opts = Options {
         now_ms: at_ms("2026-12-01T00:00:00Z"),
-        git_tags: false,
+        refresh_delivery: false,
     };
     let rows: Vec<_> = items.iter().map(|w| build(w, &facts, &opts)).collect();
     let row = |s: &str| {
@@ -1468,7 +1468,7 @@ fn bug_fix_from_outside_within_thirty_days_of_landing_means_not_survived() -> Re
     );
     let opts = Options {
         now_ms: at_ms("2026-12-01T00:00:00Z"),
-        git_tags: false,
+        refresh_delivery: false,
     };
     let r = build(w, &facts, &opts);
     assert_eq!((r.survival.bug_fix_7d, r.survival.bug_fix_30d), (0, 1));
@@ -1478,7 +1478,7 @@ fn bug_fix_from_outside_within_thirty_days_of_landing_means_not_survived() -> Re
     facts.commits.get_mut("a1").unwrap().first_bug_fix = None;
     let young = Options {
         now_ms: at_ms("2026-10-11T11:00:00Z"),
-        git_tags: false,
+        refresh_delivery: false,
     };
     let r = build(w, &facts, &young);
     assert_eq!((r.survived_7d, r.survived_30d), (Some(true), None));
@@ -1520,7 +1520,7 @@ fn own_fixups_pre_landing_fixes_and_late_reverts_do_not_fail_survival() -> Resul
     );
     let opts = Options {
         now_ms: at_ms("2027-02-01T00:00:00Z"),
-        git_tags: false,
+        refresh_delivery: false,
     };
     let r = build(w, &facts, &opts);
     assert_eq!((r.survival.bug_fix_7d, r.survival.bug_fix_30d), (0, 0));
@@ -1530,5 +1530,89 @@ fn own_fixups_pre_landing_fixes_and_late_reverts_do_not_fail_survival() -> Resul
         (r.survived, r.survival_reason.as_str()),
         (Some(true), "survived 30 days")
     );
+    Ok(())
+}
+
+#[test]
+fn lifecycle_takes_pr_release_and_deployment_from_goal_delivery() -> Result<()> {
+    use super::goal_delivery::{
+        CommitDelivery, DeploymentLink, PrLink, ReleaseLink, summarize as delivery,
+    };
+    use super::lifecycle::{Facts, Options, build};
+    let (_c, mut items) = lifecycle_fixture()?;
+    give_commits(&mut items, "survives", &["a1", "a2"]);
+    let goal = goal_for(&items, "survives").id.clone();
+    let mut facts = Facts::default();
+    for sha in ["a1", "a2"] {
+        facts.commits.insert(
+            sha.into(),
+            landed_commit("2026-10-01T11:00:00Z", None, None),
+        );
+    }
+    let commit =
+        |sha: &str, release: Option<(&str, &str, &str)>, deployed: Option<&str>| CommitDelivery {
+            repo_key: "git:github.com/org/app".into(),
+            commit_sha: sha.into(),
+            landed: true,
+            landed_at: Some("2026-10-01T11:00:00Z".into()),
+            landing_sha: Some(sha.into()),
+            pr_state: "merged".into(),
+            pr: Some(PrLink {
+                number: 7,
+                state: "merged".into(),
+                url: None,
+                opened_at: None,
+                merged_at: Some("2026-10-01T11:00:00Z".into()),
+                closed_at: None,
+                source: "github_api".into(),
+            }),
+            release: release.map(|(kind, tag, at)| ReleaseLink {
+                tag: tag.into(),
+                kind: kind.into(),
+                at: Some(at.into()),
+                url: None,
+            }),
+            deployment: deployed.map(|at| DeploymentLink {
+                id: "prod-1".into(),
+                environment: "production".into(),
+                at: at.into(),
+                url: None,
+            }),
+        };
+    facts.delivery.insert(
+        goal.clone(),
+        delivery(vec![
+            commit(
+                "a1",
+                Some(("github_release", "v2", "2026-10-03T00:00:00Z")),
+                None,
+            ),
+            commit(
+                "a2",
+                Some(("tag", "v1", "2026-10-02T00:00:00Z")),
+                Some("2026-10-04T00:00:00Z"),
+            ),
+        ]),
+    );
+    let opts = Options {
+        now_ms: at_ms("2026-12-01T00:00:00Z"),
+        refresh_delivery: false,
+    };
+    let row = build(goal_for(&items, "survives"), &facts, &opts);
+    // Both commits went through one PR; it counts once.
+    assert_eq!(row.pull_requests.len(), 1);
+    assert_eq!(row.pull_requests[0].number, 7);
+    assert!(row.pull_requests[0].merged);
+    assert_eq!(row.pr_lookups, 2);
+    // The earliest of the tags, GitHub releases and deployments wins.
+    let released = row.released.expect("released");
+    assert_eq!(released.via, "tag:v1");
+    assert_eq!(
+        released.at.as_deref().and_then(super::structure::parse_ts),
+        Some(at_ms("2026-10-02T00:00:00Z"))
+    );
+    // A goal with no delivery links has no PR and no release.
+    let other = build(goal_for(&items, "reverted"), &facts, &opts);
+    assert!(other.pull_requests.is_empty() && other.released.is_none());
     Ok(())
 }

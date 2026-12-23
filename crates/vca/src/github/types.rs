@@ -17,6 +17,18 @@ pub struct PullRequestRecord {
     pub base_ref: Option<String>,
     pub head_ref: Option<String>,
     pub html_url: Option<String>,
+    /// The commit the PR put on its base branch: merge, squash or last rebased commit.
+    pub merge_commit_sha: Option<String>,
+}
+
+/// A published GitHub release, keyed by the tag it points at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseRecord {
+    pub tag: String,
+    pub name: Option<String>,
+    pub published_at: Option<String>,
+    pub html_url: Option<String>,
+    pub prerelease: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,4 +123,5 @@ pub struct GitHubSyncSummary {
     pub issues_upserted: usize,
     pub issue_fix_pull_requests_upserted: usize,
     pub pull_request_removed_hashes_upserted: usize,
+    pub releases_upserted: usize,
 }

@@ -15,7 +15,23 @@ pub fn run_for(args: GitHubArgs, context: crate::app::AppContext) -> Result<()> 
     crate::data_home::ensure_ready()?;
     match args.command {
         GitHubCommands::Token => run_token(context),
+        GitHubCommands::Coverage { json } => run_coverage(json),
     }
+}
+
+fn run_coverage(json: bool) -> Result<()> {
+    use crate::insights::goal_delivery;
+    let conn = crate::db::open()?;
+    goal_delivery::refresh(&conn)?;
+    let rows = goal_delivery::coverage(&conn)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+    } else if rows.is_empty() {
+        println!("No goal commits yet. Run `vca ingest` first.");
+    } else {
+        print!("{}", goal_delivery::render_coverage(&rows));
+    }
+    Ok(())
 }
 
 fn run_token(context: crate::app::AppContext) -> Result<()> {
