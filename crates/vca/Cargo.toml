@@ -29,6 +29,7 @@ anyhow.workspace = true
 thiserror.workspace = true
 dirs.workspace = true
 md5.workspace = true
+sha2.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 iana-time-zone.workspace = true

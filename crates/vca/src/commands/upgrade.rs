@@ -180,7 +180,7 @@ pub fn run(args: UpgradeArgs, context: AppContext) -> Result<UpgradeReport> {
     println!("Upgrading: {plan}");
     match package_manager_command(&method, package, has_binstall) {
         Some(words) => run_package_manager(&words, &real_exe)?,
-        None => replace_from_archive(command, &latest, &real_exe)?,
+        None => replace_from_archive(command, package, &latest, &real_exe)?,
     }
 
     let after = Command::new(&exe)
@@ -234,28 +234,54 @@ fn park_running_exe(_exe: &Path) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-fn replace_from_archive(command: &str, version: &str, exe: &Path) -> Result<()> {
+fn replace_from_archive(command: &str, package: &str, version: &str, exe: &Path) -> Result<()> {
     let url = archive_url(command, BUILD_TARGET, version)
         .ok_or_else(|| anyhow::anyhow!("no release archive for {BUILD_TARGET}"))?;
     let name = archive_name(command, BUILD_TARGET).expect("archive_url checked the target");
-    let work = tempfile::tempdir().context("failed to create a temporary directory")?;
-    let archive = work.path().join(&name);
+    let checksum_url = format!("{url}.sha256");
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let bytes = runtime
-        .block_on(async {
-            let client = reqwest::Client::builder()
-                .user_agent(format!("{command}/{version} (upgrade)"))
-                .connect_timeout(Duration::from_secs(15))
-                .timeout(Duration::from_secs(600))
-                .build()?;
-            let response = client.get(&url).send().await?.error_for_status()?;
-            anyhow::Ok(response.bytes().await?)
-        })
-        .with_context(|| format!("failed to download {url}"))?;
-    std::fs::write(&archive, &bytes)?;
+    let downloaded = runtime.block_on(async {
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .user_agent(format!("{command}/{version} (upgrade)"))
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(600))
+            .build()?;
+        let archive = download(&client, &url).await?;
+        let checksum = match archive {
+            Some(_) => download(&client, &checksum_url).await?,
+            None => None,
+        };
+        anyhow::Ok((archive, checksum))
+    });
+    runtime.shutdown_background();
+    let (archive_bytes, checksum) =
+        downloaded.with_context(|| format!("failed to download {url}"))?;
+    let Some(archive_bytes) = archive_bytes else {
+        bail!(
+            "release v{version} has no {name}{}; nothing was replaced. Upgrade with `cargo install --locked {package}` instead",
+            if BUILD_TARGET == "x86_64-apple-darwin" {
+                " (Intel Mac archives are optional and this release has none)"
+            } else {
+                ""
+            }
+        );
+    };
+    let Some(checksum) = checksum else {
+        bail!(
+            "release v{version} publishes no checksum for {name} ({checksum_url}); nothing was replaced"
+        );
+    };
+    // Nothing from the download is written, unpacked or run before this.
+    verify_sha256(&archive_bytes, &String::from_utf8_lossy(&checksum))
+        .with_context(|| format!("{name} failed verification; nothing was replaced"))?;
+
+    let work = tempfile::tempdir().context("failed to create a temporary directory")?;
+    let archive = work.path().join(&name);
+    std::fs::write(&archive, &archive_bytes)?;
 
     // `tar` ships with macOS, Linux and Windows 10+, and reads .zip on Windows.
     let status = Command::new("tar")
@@ -291,6 +317,35 @@ fn replace_from_archive(command: &str, version: &str, exe: &Path) -> Result<()> 
     replace_binary(&unpacked, exe)
 }
 
+/// GETs `url`; `None` when the release has no such asset (404).
+async fn download(client: &reqwest::Client, url: &str) -> Result<Option<Vec<u8>>> {
+    let response = client.get(url).send().await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let response = response.error_for_status()?;
+    Ok(Some(response.bytes().await?.to_vec()))
+}
+
+/// Checks `bytes` against a `.sha256` release file: `<hex digest>  <file name>`.
+/// The release workflow writes lowercase hex on Unix and uppercase on Windows.
+pub fn verify_sha256(bytes: &[u8], checksum_file: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let expected = checksum_file
+        .split_whitespace()
+        .next()
+        .filter(|token| token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()))
+        .ok_or_else(|| anyhow::anyhow!("the checksum file has no SHA-256 digest"))?;
+    let actual: String = Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if !actual.eq_ignore_ascii_case(expected) {
+        bail!("SHA-256 mismatch: expected {expected}, downloaded file has {actual}");
+    }
+    Ok(())
+}
+
 /// Moves `new` over `exe` without a moment where `exe` is missing: the copy
 /// lands next to `exe` first and is renamed over it.
 fn replace_binary(new: &Path, exe: &Path) -> Result<()> {
@@ -302,16 +357,22 @@ fn replace_binary(new: &Path, exe: &Path) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("{} has no file name", exe.display()))?
         .to_string_lossy();
     let staged = dir.join(format!(".{file_name}.upgrade"));
-    std::fs::copy(new, &staged).with_context(|| {
-        format!(
-            "could not write to {}; re-run with permission to change that directory",
-            dir.display()
-        )
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+    let staged_result = std::fs::copy(new, &staged).and_then(|_| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    });
+    if let Err(err) = staged_result {
+        let _ = std::fs::remove_file(&staged);
+        return Err(err).with_context(|| {
+            format!(
+                "could not write to {}; re-run with permission to change that directory",
+                dir.display()
+            )
+        });
     }
     let parked = park_running_exe(exe)?;
     if let Err(err) = std::fs::rename(&staged, exe) {
@@ -419,6 +480,27 @@ mod tests {
             Some("vca-x86_64-pc-windows-msvc.zip")
         );
         assert_eq!(archive_name("paceflow", "aarch64-unknown-linux-gnu"), None);
+    }
+
+    #[test]
+    fn checksum_mismatch_is_rejected() {
+        let archive = b"release archive bytes";
+        let wrong = format!(
+            "{}  dist/paceflow-aarch64-apple-darwin.tar.gz\n",
+            "0".repeat(64)
+        );
+        let err = verify_sha256(archive, &wrong).unwrap_err().to_string();
+        assert!(err.contains("SHA-256 mismatch"), "{err}");
+        assert!(verify_sha256(archive, "").is_err());
+        assert!(verify_sha256(archive, "not-a-digest  file").is_err());
+    }
+
+    #[test]
+    fn checksum_match_is_accepted_in_either_case() {
+        // sha256("abc")
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        verify_sha256(b"abc", &format!("{digest}  dist/vca.tar.gz\n")).unwrap();
+        verify_sha256(b"abc", &digest.to_uppercase()).unwrap();
     }
 
     #[cfg(unix)]

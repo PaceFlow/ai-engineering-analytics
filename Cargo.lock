@@ -2700,6 +2700,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "similar",
  "tempfile",
  "terminal_size",

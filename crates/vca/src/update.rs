@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::io::IsTerminal;
 use std::path::PathBuf;
-use std::thread::JoinHandle;
+use std::sync::mpsc::{self, Receiver};
 
 /// How long a check result stays fresh, including a failed check.
 pub const CHECK_INTERVAL_HOURS: i64 = 24;
@@ -41,7 +41,16 @@ impl Version {
         let text = text.split_whitespace().next()?;
         let text = text.split('+').next()?;
         let (core, pre_release) = match text.split_once('-') {
-            Some((core, _)) => (core, true),
+            Some((core, pre)) => {
+                let valid = !pre.is_empty()
+                    && pre
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+                if !valid {
+                    return None;
+                }
+                (core, true)
+            }
             None => (text, false),
         };
         let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
@@ -207,14 +216,19 @@ pub fn fetch_latest(context: AppContext, timeout: std::time::Duration) -> Result
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let response: Response = runtime.block_on(async {
+    let result = runtime.block_on(async {
         let client = reqwest::Client::builder()
+            .https_only(true)
             .user_agent(user_agent)
             .timeout(timeout)
             .build()?;
         let response = client.get(&url).send().await?.error_for_status()?;
         anyhow::Ok(response.json::<Response>().await?)
-    })?;
+    });
+    // A hung DNS lookup sits on a blocking thread that a plain drop would
+    // wait for; let it go instead.
+    runtime.shutdown_background();
+    let response: Response = result?;
     response
         .krate
         .max_stable_version
@@ -232,12 +246,12 @@ pub fn wants_notice(command: &crate::cli::Commands) -> bool {
 
 /// A check running in the background while the command does its work.
 pub struct UpdateCheck {
-    handle: Option<JoinHandle<Option<String>>>,
+    receiver: Option<Receiver<Option<String>>>,
 }
 
 impl UpdateCheck {
     pub const fn disabled() -> Self {
-        Self { handle: None }
+        Self { receiver: None }
     }
 
     /// Starts the check unless `wanted` is false, the person turned it off,
@@ -248,7 +262,8 @@ impl UpdateCheck {
         if !wanted || in_ci || disabled_by_env(context) || !std::io::stderr().is_terminal() {
             return Self::disabled();
         }
-        let handle = std::thread::Builder::new()
+        let (sender, receiver) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
             .name("update-check".into())
             .spawn(move || {
                 let mut cache = load_cache(context);
@@ -256,22 +271,35 @@ impl UpdateCheck {
                 if cache.refresh(Utc::now(), || fetch_latest(context, timeout)) {
                     let _ = save_cache(context, &cache);
                 }
-                notice(
+                let line = notice(
                     context.command,
                     installed_version(context),
                     cache.latest.as_deref(),
-                )
-            })
-            .ok();
-        Self { handle }
+                );
+                let _ = sender.send(line);
+            });
+        Self {
+            receiver: spawned.ok().map(|_| receiver),
+        }
     }
 
-    /// Waits for the check (bounded by its own timeout) and prints the notice.
+    /// Waits at most `CHECK_TIMEOUT_SECS` for the check and prints the notice.
+    /// A check that is still running is left behind and prints nothing.
     pub fn finish(self) {
-        if let Some(line) = self.handle.and_then(|handle| handle.join().ok()).flatten() {
+        if let Some(line) = self
+            .receiver
+            .and_then(|receiver| wait_for_notice(&receiver))
+        {
             eprintln!("\n{line}");
         }
     }
+}
+
+fn wait_for_notice(receiver: &Receiver<Option<String>>) -> Option<String> {
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(CHECK_TIMEOUT_SECS))
+        .ok()
+        .flatten()
 }
 
 #[cfg(test)]
@@ -297,6 +325,9 @@ mod tests {
         assert!(!is_newer("0.3.9", "0.4.0"));
         assert!(!is_newer("garbage", "0.4.0"));
         assert!(!is_newer("0.5.0", "unknown"));
+        assert!(!is_newer("0.5.0-beta;rm", "0.4.0"));
+        assert!(!is_newer("0.5.0-", "0.4.0"));
+        assert!(is_newer("0.5.0-rc.1-a", "0.4.0"));
     }
 
     #[test]
@@ -345,6 +376,18 @@ mod tests {
         assert!(cache.refresh(at(9), || anyhow::bail!("timed out")));
         assert_eq!(cache.latest.as_deref(), Some("0.5.0"));
         assert!(notice("paceflow", "0.4.0", cache.latest.as_deref()).is_some());
+    }
+
+    #[test]
+    fn finish_gives_up_on_a_check_that_hangs() {
+        let (sender, receiver) = mpsc::channel::<Option<String>>();
+        let started = std::time::Instant::now();
+        assert_eq!(wait_for_notice(&receiver), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(CHECK_TIMEOUT_SECS + 2));
+        drop(sender);
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Some("line".to_string())).unwrap();
+        assert_eq!(wait_for_notice(&receiver).as_deref(), Some("line"));
     }
 
     #[test]
