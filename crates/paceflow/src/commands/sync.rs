@@ -189,6 +189,39 @@ fn run_schedule(command: SyncScheduleCommands) -> Result<()> {
     }
 }
 
+/// After `paceflow upgrade`: the schedule saves the binary path. Cargo and
+/// the release archive replace the binary at the same path, so nothing
+/// changes. A package manager that moves the binary (a Homebrew Cellar path)
+/// leaves the schedule pointing at a missing file; reinstall it with the new
+/// binary so the background sync keeps running.
+pub fn check_schedule_after_upgrade(exe: &std::path::Path) {
+    let backend = current_backend();
+    match backend.state() {
+        Ok(ScheduleState::Installed(definition)) if definition.exe.exists() => {
+            println!(
+                "Sync schedule unchanged: it runs {}.",
+                definition.exe.display()
+            );
+        }
+        Ok(ScheduleState::Installed(definition)) => {
+            println!(
+                "The sync schedule runs {}, which no longer exists. Reinstalling it for {}.",
+                definition.exe.display(),
+                exe.display()
+            );
+            let status = std::process::Command::new(exe)
+                .args(["sync", "schedule", "install"])
+                .status();
+            if !matches!(status, Ok(status) if status.success()) {
+                eprintln!(
+                    "Run `paceflow sync schedule install` to point the schedule at the new binary."
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The schedule only helps once sync works, so `install` checks the saved
 /// config against the PaceFlow API first. A missing config or a rejected
 /// token stops the install; nothing is written.

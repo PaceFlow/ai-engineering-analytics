@@ -17,6 +17,14 @@ impl AppContext {
         env_prefix: "VCA",
     };
 
+    /// The crates.io package that ships this command.
+    pub fn package(self) -> &'static str {
+        match self.command {
+            "vca" => "vibe-coding-analytics",
+            other => other,
+        }
+    }
+
     /// Product-specific overrides take precedence over the shared VCA variables.
     pub fn env(self, suffix: &str) -> Option<std::ffi::OsString> {
         std::env::var_os(format!("{}_{}", self.env_prefix, suffix))
@@ -86,6 +94,7 @@ pub fn run(
         Commands::Stages(args) => commands::insights::run_stages(args, context),
         Commands::Pricing(args) => commands::pricing::run(args),
         Commands::Classify(args) => commands::classify::run(args, context),
+        Commands::Upgrade(args) => commands::upgrade::run(args, context).map(|_| ()),
     }
 }
 

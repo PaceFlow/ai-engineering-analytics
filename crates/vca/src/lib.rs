@@ -17,6 +17,7 @@ pub mod insights;
 pub mod path_utils;
 pub mod providers;
 pub mod tui;
+pub mod update;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

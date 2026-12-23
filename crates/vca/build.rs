@@ -30,6 +30,10 @@ fn main() {
     println!("cargo:rustc-env=VCA_GIT_HASH={git_hash}");
     println!("cargo:rustc-env=VCA_GIT_DIRTY={dirty}");
     println!("cargo:rustc-env=VCA_GIT_COMMIT_TIME={commit_time}");
+    // The release archive name for this build, used by `upgrade` to download
+    // the matching asset.
+    let target = std::env::var("TARGET").unwrap_or_else(|_| "unknown".into());
+    println!("cargo:rustc-env=VCA_BUILD_TARGET={target}");
 
     // Rebuild when HEAD moves (commit, branch switch, rebase) or when the
     // staged index changes (commits, stashes, partial adds).

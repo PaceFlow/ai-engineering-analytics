@@ -163,6 +163,37 @@ Open a new PowerShell window, then verify:
 paceflow --help
 ```
 
+## Upgrade
+
+```bash
+paceflow upgrade --check   # installed version, latest version, and what upgrade would run
+paceflow upgrade           # install the latest release
+```
+
+`paceflow upgrade` picks the method from where the running binary lives:
+
+| Binary location | What `upgrade` runs |
+| --- | --- |
+| `~/.cargo/bin` (or `$CARGO_HOME/bin`) | `cargo binstall -y paceflow`, or `cargo install --locked paceflow` when `cargo-binstall` is missing |
+| a Homebrew `Cellar` directory | `brew upgrade <formula>` |
+| anywhere else (a release archive downloaded by hand or with `curl`) | downloads the archive for this platform from GitHub Releases, checks that the new binary runs and reports the new version, and replaces the binary at the same path |
+
+The binary stays at the same path, and `~/.paceflow` and `~/.vca` are not touched, so `paceflow sync config` and the sync schedule keep working. If the schedule points at a binary that the upgrade removed, `paceflow upgrade` reinstalls the schedule for the new one. If the binary lives in a directory you cannot write to (for example `/usr/local/bin`), re-run with the needed permission or reinstall it with the commands above.
+
+Versions before the first release with `upgrade` do not have the command; upgrade them once with the install command you used (`cargo binstall paceflow`, `cargo install --locked paceflow`, or a new archive).
+
+### Update notice
+
+Once a day, `paceflow` and `vca` ask crates.io for the latest published version. When a newer one exists, the run ends with one line on stderr:
+
+```text
+paceflow 0.5.0 is available (you have 0.4.0). Upgrade: paceflow upgrade
+```
+
+The check runs only when stderr is a terminal and `CI` is not set, so scheduled runs, git hooks, pipes and CI stay quiet. It gives up after 3 seconds and never fails a command; offline, it tries again the next day. The last result is cached in `~/.vca/update-check-<command>.json`. Turn the check off with `PACEFLOW_NO_UPDATE_CHECK=1` (paceflow) or `VCA_NO_UPDATE_CHECK=1` (both).
+
+Every sync request sends the client version in the `User-Agent` (`paceflow/<version>`) and the `X-Paceflow-Client-Version` header; pushes also carry it in the `client` field of the body.
+
 ## Build From Source
 
 ```bash
@@ -198,5 +229,6 @@ xattr -dr com.apple.quarantine paceflow-aarch64-apple-darwin
 - `PACEFLOW_CURSOR_HISTORY_PATH` points to a custom Cursor history directory
 - `PACEFLOW_OPENCODE_DB_PATH` points to a custom OpenCode database
 - `PACEFLOW_GITHUB_TOKEN` overrides the saved GitHub token for PR sync
+- `PACEFLOW_NO_UPDATE_CHECK=1` (or `VCA_NO_UPDATE_CHECK=1`) turns off the daily check for a newer release
 
 Local analytics state lives under `~/.vca/vca.db` by default. The source assistant and git data remains in its original location.
