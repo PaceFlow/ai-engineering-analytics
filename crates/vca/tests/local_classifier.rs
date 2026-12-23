@@ -121,7 +121,7 @@ fn local_backend_plans_runs_and_reports_without_an_openrouter_key() -> Result<()
     let (ok, plan) = vca(&home, &["classify", "plan"])?;
     assert!(ok, "{plan}");
     assert!(
-        plan.contains("Claude Code (claude-haiku-5-5, local login)"),
+        plan.contains("Claude Code (claude-haiku-5-5, outcome claude-sonnet-5-5, local login)"),
         "{plan}"
     );
     assert!(
@@ -142,10 +142,10 @@ fn local_backend_plans_runs_and_reports_without_an_openrouter_key() -> Result<()
     let (ok, text) = vca(&home, &[&labels[..], &["--yes"]].concat())?;
     assert!(ok, "{text}");
     assert!(
-        text.contains("Sent 1 requests (0 cached, 0 failed, 0 invalid"),
-        "{text}"
+        text.contains("Sent 2 requests (0 cached, 0 failed, 0 invalid"),
+        "labels and the outcome on its own model: {text}"
     );
-    assert_eq!(calls(&home), 1);
+    assert_eq!(calls(&home), 2);
     let (cost, model): (f64, String) =
         db(&home)?.query_row("SELECT cost_usd, model FROM classifier_run", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -164,7 +164,7 @@ fn local_backend_plans_runs_and_reports_without_an_openrouter_key() -> Result<()
     assert!(status.contains("over 0 runs"), "{status}");
     assert!(!status.contains("zdr"), "{status}");
     assert!(
-        status.contains("Answered locally this month: claude-code/claude-haiku-5-5 1"),
+        status.contains("Answered locally this month: claude-code/claude-haiku-5-5 1 · claude-code/claude-sonnet-5-5 1"),
         "{status}"
     );
     Ok(())

@@ -64,6 +64,16 @@ impl Backend {
         }
     }
 
+    /// Model for the task outcome question when the user has not picked one.
+    /// Claude asks it of Sonnet: in the PAC-102 trial Sonnet judged more goals
+    /// right than Haiku and gave the same answer more often across two runs.
+    fn default_outcome_model(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => Some("claude-sonnet-5-5"),
+            Self::Openrouter | Self::Codex => None,
+        }
+    }
+
     fn default_agent_model(self) -> &'static str {
         match self {
             Self::Openrouter => DEFAULT_MODEL,
@@ -81,18 +91,52 @@ pub struct AgentPrefs {
     pub model: Option<String>,
     /// Path of the executable; unset searches `PATH`.
     pub binary: Option<String>,
+    /// Full model id that answers the task outcome question in its own request;
+    /// `off` asks it with the other task labels. Unset uses the backend default.
+    pub outcome_model: Option<String>,
 }
 
-/// Claude Code's short aliases move to newer models over time, which would mix
-/// answers of different models under one name.
-pub fn check_agent_model(backend: Backend, model: &str) -> Result<()> {
-    if model.trim().is_empty() || (backend == Backend::Claude && !model.contains('-')) {
+/// `outcome_model` value that keeps the outcome question with the task labels.
+pub const OUTCOME_MODEL_OFF: &str = "off";
+
+/// Checks a model id and returns it trimmed. Claude Code's short aliases move
+/// to newer models over time, which would mix answers of different models
+/// under one name, so a Claude id must be a full one: `claude-…`, or the
+/// Bedrock form `[region.]anthropic.claude-…`.
+pub fn check_agent_model(backend: Backend, model: &str) -> Result<String> {
+    let model = model.trim();
+    let lower = model.to_ascii_lowercase();
+    let full = match backend {
+        Backend::Claude => {
+            let id = lower
+                .split_once("anthropic.")
+                .filter(|(region, _)| !region.contains('/'))
+                .map_or(lower.as_str(), |(_, id)| id);
+            id.strip_prefix("claude-")
+                .is_some_and(|rest| !rest.is_empty())
+        }
+        _ => !model.is_empty(),
+    };
+    if !full {
         return Err(anyhow!(
             "'{model}' is not a full model id; use one such as {}",
             backend.default_agent_model()
         ));
     }
-    Ok(())
+    Ok(model.to_string())
+}
+
+/// What `classify config --outcome-model` sets: `None` for `default`, `off`,
+/// or a checked model id. `off` and `default` match in any case.
+pub fn outcome_model_setting(backend: Backend, input: &str) -> Result<Option<String>> {
+    let input = input.trim();
+    if input.eq_ignore_ascii_case("default") {
+        Ok(None)
+    } else if input.eq_ignore_ascii_case(OUTCOME_MODEL_OFF) {
+        Ok(Some(OUTCOME_MODEL_OFF.into()))
+    } else {
+        check_agent_model(backend, input).map(Some)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -227,6 +271,26 @@ impl ClassifierConfig {
                 .as_deref()
                 .unwrap_or(self.backend.default_agent_model()),
         }
+    }
+
+    /// Settings that answer the task outcome question in its own request, or
+    /// `None` when it is asked with the other task labels (OpenRouter, `off`,
+    /// or the same model as the labels).
+    pub fn outcome_config(&self) -> Option<ClassifierConfig> {
+        let agent = self.active_agent()?;
+        let model = match agent.outcome_model.as_deref() {
+            Some(OUTCOME_MODEL_OFF) => return None,
+            Some(model) => model,
+            None => self.backend.default_outcome_model()?,
+        };
+        if model == self.active_model() {
+            return None;
+        }
+        let mut outcome = self.clone();
+        let agent = outcome.active_agent_mut()?;
+        agent.model = Some(model.to_string());
+        agent.outcome_model = Some(OUTCOME_MODEL_OFF.into());
+        Some(outcome)
     }
 
     /// Who answered, as stored with each result and mixed into cache keys. The
@@ -410,6 +474,35 @@ mod tests {
     }
 
     #[test]
+    fn outcome_model_is_a_separate_local_setting() {
+        let mut config = ClassifierConfig::default();
+        assert!(
+            config.outcome_config().is_none(),
+            "OpenRouter asks everything together"
+        );
+        config.backend = Backend::Claude;
+        assert_eq!(
+            config.outcome_config().unwrap().model_name(),
+            "claude-code/claude-sonnet-5-5",
+            "Claude asks the outcome of Sonnet by default"
+        );
+        config.backend = Backend::Codex;
+        assert!(config.outcome_config().is_none(), "Codex has no default");
+        config.backend = Backend::Claude;
+        config.claude.outcome_model = Some("claude-sonnet-5-5".into());
+        let outcome = config.outcome_config().unwrap();
+        assert_eq!(outcome.model_name(), "claude-code/claude-sonnet-5-5");
+        assert!(outcome.outcome_config().is_none());
+        config.claude.outcome_model = Some(OUTCOME_MODEL_OFF.into());
+        assert!(config.outcome_config().is_none());
+        config.claude.outcome_model = Some("claude-haiku-5-5".into());
+        assert!(
+            config.outcome_config().is_none(),
+            "same model needs no extra request"
+        );
+    }
+
+    #[test]
     fn local_backends_have_their_own_model_limit_and_no_dollar_cost() {
         let mut config: ClassifierConfig =
             serde_json::from_str(r#"{"backend":"claude","codex":{"model":"gpt-x"}}"#).unwrap();
@@ -423,6 +516,41 @@ mod tests {
         assert_eq!(config.request_limit(None), Some(9));
         assert!(check_agent_model(Backend::Claude, "haiku").is_err());
         assert!(check_agent_model(Backend::Claude, "claude-haiku-5-5").is_ok());
+    }
+
+    #[test]
+    fn model_ids_are_trimmed_and_claude_ids_must_be_full() {
+        let claude = |model| check_agent_model(Backend::Claude, model);
+        assert_eq!(
+            claude("  claude-sonnet-5-5\n").unwrap(),
+            "claude-sonnet-5-5"
+        );
+        assert_eq!(
+            claude("us.anthropic.claude-sonnet-5-5-v1:0").unwrap(),
+            "us.anthropic.claude-sonnet-5-5-v1:0",
+            "Bedrock ids name the same models"
+        );
+        for alias in [
+            "sonnet",
+            "haiku-5-5",
+            "gpt-5-mini",
+            "claude-",
+            " ",
+            "openrouter/claude-x",
+        ] {
+            assert!(claude(alias).is_err(), "{alias:?} is not a full Claude id");
+        }
+        assert!(check_agent_model(Backend::Codex, " gpt-x ").is_ok_and(|id| id == "gpt-x"));
+        assert!(check_agent_model(Backend::Codex, "  ").is_err());
+
+        let outcome = |input| outcome_model_setting(Backend::Claude, input);
+        assert_eq!(outcome(" Default ").unwrap(), None);
+        assert_eq!(outcome("OFF").unwrap().as_deref(), Some(OUTCOME_MODEL_OFF));
+        assert_eq!(
+            outcome(" claude-opus-5-5 ").unwrap().as_deref(),
+            Some("claude-opus-5-5")
+        );
+        assert!(outcome("opus").is_err());
     }
 
     #[test]
