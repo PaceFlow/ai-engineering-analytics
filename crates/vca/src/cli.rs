@@ -346,6 +346,10 @@ pub enum ClassifyCommands {
         /// Path of the selected local backend's executable (default: found on PATH)
         #[arg(long)]
         agent_path: Option<String>,
+        /// Full model id that answers the task outcome question in its own request,
+        /// `off` to ask it with the other labels, or `default`
+        #[arg(long)]
+        outcome_model: Option<String>,
         /// Requests one run may send, on any backend
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         max_requests: Option<u32>,

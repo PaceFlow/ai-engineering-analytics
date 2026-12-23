@@ -96,6 +96,7 @@ pub fn run(args: ClassifyArgs, _context: AppContext) -> Result<()> {
             backend: selected,
             agent_model,
             agent_path,
+            outcome_model,
             max_requests,
             scheduled_max_requests,
             level,
@@ -109,13 +110,24 @@ pub fn run(args: ClassifyArgs, _context: AppContext) -> Result<()> {
             if let Some(selected) = selected {
                 config.backend = selected;
             }
-            if agent_model.is_some() || agent_path.is_some() {
+            if agent_model.is_some() || agent_path.is_some() || outcome_model.is_some() {
                 let backend = config.backend;
                 let Some(agent) = config.active_agent_mut() else {
                     bail!(
-                        "--agent-model and --agent-path need a local backend; add --backend claude or codex"
+                        "--agent-model, --agent-path and --outcome-model need a local backend; add --backend claude or codex"
                     );
                 };
+                match outcome_model.as_deref() {
+                    None => {}
+                    Some("default") => agent.outcome_model = None,
+                    Some(config::OUTCOME_MODEL_OFF) => {
+                        agent.outcome_model = Some(config::OUTCOME_MODEL_OFF.into())
+                    }
+                    Some(model) => {
+                        config::check_agent_model(backend, model)?;
+                        agent.outcome_model = Some(model.to_string());
+                    }
+                }
                 if let Some(model) = agent_model {
                     config::check_agent_model(backend, &model)?;
                     agent.model = Some(model);
@@ -285,7 +297,7 @@ fn print_plan(summary: &RunSummary, level: Level, config: &ClassifierConfig, mon
         println!(
             "Classify with {} ({}, local login)",
             config.backend.label(),
-            config.active_model()
+            backend::models(config)
         );
     } else {
         println!("Classify with Jev ({} via OpenRouter)", config.model);
@@ -301,6 +313,7 @@ fn print_plan(summary: &RunSummary, level: Level, config: &ClassifierConfig, mon
         ("conversation", "conversation batches (task segmentation)"),
         ("exchange", "exchanges (feedback)"),
         ("task", "tasks (labels)"),
+        ("task_outcome", "tasks (outcome, own model)"),
         ("task_completion", "tasks (completion turn)"),
     ];
     for (kind, label) in unit_names {

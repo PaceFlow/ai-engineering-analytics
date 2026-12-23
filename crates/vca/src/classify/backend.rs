@@ -44,8 +44,17 @@ pub fn client(config: &ClassifierConfig) -> Result<Box<dyn DecisionClient>> {
 }
 
 /// Where the text goes, in one line (status, plan and the TUI).
-pub fn destination(config: &ClassifierConfig) -> String {
+/// The model that answers, plus the outcome model when it answers on its own.
+pub fn models(config: &ClassifierConfig) -> String {
     let model = config.active_model();
+    match config.outcome_config() {
+        Some(outcome) => format!("{model}, outcome {}", outcome.active_model()),
+        None => model.to_string(),
+    }
+}
+
+pub fn destination(config: &ClassifierConfig) -> String {
+    let model = models(config);
     match config.backend {
         Backend::Openrouter => format!(
             "OpenRouter → TypeSafe Jev ({model}) with zdr={} and fallbacks {}",

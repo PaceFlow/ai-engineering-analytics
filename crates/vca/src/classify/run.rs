@@ -31,6 +31,26 @@ const MAX_COMPLETION_OPTIONS: usize = 250;
 /// User turns judged per batched segmentation request.
 const SEGMENT_BATCH_TURNS: usize = 30;
 
+/// The task label questions for one request: all of them, or with the outcome
+/// question split into its own request (`outcome_only` picks that request).
+fn split_task_questions(
+    mut questions: Map<String, Value>,
+    split_outcome: bool,
+    outcome_only: bool,
+) -> Map<String, Value> {
+    if !split_outcome {
+        return questions;
+    }
+    let outcome = questions.remove("outcome");
+    if outcome_only {
+        outcome
+            .map(|q| Map::from_iter([("outcome".to_string(), q)]))
+            .unwrap_or_default()
+    } else {
+        questions
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionRef {
     pub provider: String,
@@ -162,6 +182,9 @@ struct Runner<'a> {
     prefetched: BTreeSet<String>,
     job_id: Option<i64>,
     prefetched_tasks: BTreeSet<String>,
+    /// Settings and client for the task outcome question when it has its own
+    /// model; `None` asks it with the other task labels.
+    outcome: Option<(&'a ClassifierConfig, Option<&'a dyn DecisionClient>)>,
 }
 
 pub fn monthly_spend(conn: &Connection) -> Result<f64> {
@@ -296,9 +319,27 @@ fn execute(
             conn.execute("INSERT OR IGNORE INTO classification_job_unit(job_id,provider,session_id,repo_root,fingerprint,state,pass) VALUES(?1,?2,?3,?4,?5,'pending','session')",params![id,session.provider,session.session_id,session.repo_root,session_fingerprint(conn,session)?])?;
         }
     }
+    let outcome_config = if options.passes.labels {
+        config.outcome_config()
+    } else {
+        None
+    };
+    // Unit tests answer the outcome question with the scripted client.
+    let outcome_owned = match (&outcome_config, client) {
+        (Some(outcome), Some(_)) if !options.dry_run && !cfg!(test) => {
+            Some(crate::classify::backend::client(outcome)?)
+        }
+        _ => None,
+    };
+    let outcome_client: Option<&dyn DecisionClient> = if cfg!(test) {
+        client
+    } else {
+        outcome_owned.as_deref()
+    };
     let mut runner = Runner {
         conn,
         client: if options.dry_run { None } else { client },
+        outcome: outcome_config.as_ref().map(|c| (c, outcome_client)),
         config,
         level: options.level,
         run_id: None,
@@ -374,18 +415,22 @@ fn execute(
         }
     }
     if options.passes.labels || options.passes.completion {
-        if !options.dry_run && config.concurrency > 1 {
-            let mut units = Vec::new();
-            for (session, turns) in &selected {
-                let shared = Arc::new(turns.clone());
-                for task in load_tasks(conn, session)? {
-                    for (enabled, kind) in [
-                        (options.passes.labels, "task"),
-                        (options.passes.completion, "task_completion"),
-                    ] {
-                        if enabled {
-                            units.push(TaskUnit {
+        let split = runner.outcome.is_some();
+        let mut units: Vec<(&SessionRef, TaskUnit)> = Vec::new();
+        for (session, turns) in &selected {
+            let shared = Arc::new(turns.clone());
+            for task in load_tasks(conn, session)? {
+                for (enabled, kind) in [
+                    (options.passes.labels, "task"),
+                    (options.passes.labels && split, "task_outcome"),
+                    (options.passes.completion, "task_completion"),
+                ] {
+                    if enabled {
+                        units.push((
+                            *session,
+                            TaskUnit {
                                 kind,
+                                split_outcome: split,
                                 key: task_unit_key(
                                     &session.provider,
                                     &session.session_id,
@@ -394,37 +439,49 @@ fn execute(
                                 task: task.clone(),
                                 turns: shared.clone(),
                                 repo: session.repo_root.clone(),
-                            });
-                        }
+                            },
+                        ));
                     }
                 }
             }
-            // Under a request cap, every conversation's first goal comes before later ones.
-            units.sort_by_key(|unit| unit.task.index);
-            runner.prefetch_tasks(&units)?;
         }
-        let mut ordered = Vec::new();
-        for (session, turns) in &selected {
-            for task in load_tasks(conn, session)? {
-                ordered.push((*session, turns, task));
+        // Under a request cap, every conversation's first goal comes before later ones.
+        units.sort_by_key(|(_, unit)| unit.task.index);
+        if !options.dry_run && config.concurrency > 1 {
+            let mut at = 0;
+            while at < units.len() {
+                let index = units[at].1.task.index;
+                let end = units[at..]
+                    .iter()
+                    .position(|(_, unit)| unit.task.index != index)
+                    .map_or(units.len(), |n| at + n);
+                let (outcome, main): (Vec<&TaskUnit>, Vec<&TaskUnit>) = units[at..end]
+                    .iter()
+                    .map(|(_, unit)| unit)
+                    .partition(|unit| unit.kind == "task_outcome");
+                runner.prefetch_tasks(&main)?;
+                runner.with_outcome(|runner| runner.prefetch_tasks(&outcome))?;
+                at = end;
             }
         }
-        ordered.sort_by_key(|(_, _, task)| task.index);
-        for (session, turns, task) in ordered {
-            if runner.stopped()
-                && !runner.prefetched_tasks.contains(&task_unit_key(
-                    &session.provider,
-                    &session.session_id,
-                    task.index,
-                ))
-            {
+        for (session, unit) in &units {
+            if runner.stopped() && !runner.prefetched_tasks.contains(&unit.key) {
                 continue;
             }
-            if options.passes.labels {
-                runner.label_task(session, turns, &task)?;
-            }
-            if options.passes.completion {
-                runner.complete_task(session, turns, &task)?;
+            match unit.kind {
+                "task_completion" => runner.complete_task(session, &unit.turns, &unit.task)?,
+                "task_outcome" => {
+                    runner.with_outcome(|runner| {
+                        runner.ask_counted(unit.kind, unit.store_kind(), &unit.key, &|level| {
+                            unit.build(level)
+                        })
+                    })?;
+                }
+                _ => {
+                    runner.ask_counted(unit.kind, unit.store_kind(), &unit.key, &|level| {
+                        unit.build(level)
+                    })?;
+                }
             }
         }
     }
@@ -630,13 +687,26 @@ impl Drop for ResponseTransaction<'_> {
 }
 
 struct TaskUnit {
+    /// `task` (labels), `task_outcome` (the outcome question alone) or
+    /// `task_completion`.
     kind: &'static str,
+    /// Whether the outcome question has its own request.
+    split_outcome: bool,
     key: String,
     task: TaskRef,
     turns: Arc<Vec<TurnFacts>>,
     repo: Option<String>,
 }
 impl TaskUnit {
+    /// Unit kind the answers are stored under.
+    fn store_kind(&self) -> &'static str {
+        if self.kind == "task_outcome" {
+            "task"
+        } else {
+            self.kind
+        }
+    }
+
     fn build(&self, level: Level) -> (BuiltState, Map<String, Value>) {
         let mut built = task_state(
             &self.task.harness,
@@ -647,8 +717,12 @@ impl TaskUnit {
             &self.task.commit_signals,
             level,
         );
-        if self.kind == "task" {
-            let questions = task_label_questions(built.level);
+        if self.kind == "task" || self.kind == "task_outcome" {
+            let questions = split_task_questions(
+                task_label_questions(built.level),
+                self.split_outcome,
+                self.kind == "task_outcome",
+            );
             return (built, questions);
         }
         let task_turns: Vec<_> = self
@@ -698,6 +772,20 @@ impl DecisionClient for ReplyClient<'_> {
     }
 }
 impl Runner<'_> {
+    /// Runs `f` with the outcome question's settings and client, when the
+    /// outcome has its own model; otherwise does nothing.
+    fn with_outcome<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R>) -> Result<Option<R>> {
+        let Some((config, client)) = self.outcome else {
+            return Ok(None);
+        };
+        let saved = (self.config, self.client);
+        self.config = config;
+        self.client = if self.client.is_some() { client } else { None };
+        let result = f(self);
+        (self.config, self.client) = saved;
+        result.map(Some)
+    }
+
     fn record_job_unit(
         &self,
         kind: &str,
@@ -714,7 +802,7 @@ impl Runner<'_> {
         }
         Ok(())
     }
-    fn prefetch_tasks(&mut self, units: &[TaskUnit]) -> Result<()> {
+    fn prefetch_tasks(&mut self, units: &[&TaskUnit]) -> Result<()> {
         let Some(client) = self.client else {
             return Ok(());
         };
@@ -743,7 +831,7 @@ impl Runner<'_> {
                     &built.state,
                 );
                 if self
-                    .cached(unit.kind, &unit.key, &key, &questions)?
+                    .cached(unit.store_kind(), &unit.key, &key, &questions)?
                     .is_some()
                 {
                     continue;
@@ -813,8 +901,11 @@ impl Runner<'_> {
                     prefetched: BTreeSet::new(),
                     prefetched_tasks: BTreeSet::new(),
                     job_id: self.job_id,
+                    outcome: None,
                 };
-                let result = child.ask(unit.kind, &unit.key, &|level| unit.build(level));
+                let result = child.ask_counted(unit.kind, unit.store_kind(), &unit.key, &|level| {
+                    unit.build(level)
+                });
                 self.summary = child.summary;
                 self.prefetched_tasks.insert(unit.key.clone());
                 let (built, questions) = unit.build(self.level);
@@ -1313,7 +1404,23 @@ impl Runner<'_> {
 
     /// Ask one unit's questions, from cache when the content is unchanged.
     fn ask(&mut self, unit_kind: &str, unit_key: &str, build: &Builder) -> Result<Option<Asked>> {
-        *self.summary.units.entry(unit_kind.to_string()).or_default() += 1;
+        self.ask_counted(unit_kind, unit_kind, unit_key, build)
+    }
+
+    /// `ask`, counted in the run summary as `count_kind` while answers are
+    /// stored under `unit_kind`.
+    fn ask_counted(
+        &mut self,
+        count_kind: &str,
+        unit_kind: &str,
+        unit_key: &str,
+        build: &Builder,
+    ) -> Result<Option<Asked>> {
+        *self
+            .summary
+            .units
+            .entry(count_kind.to_string())
+            .or_default() += 1;
         let mut level = self.level;
         let mut degraded = false;
         loop {
@@ -1326,7 +1433,7 @@ impl Runner<'_> {
             );
             if let Some(cached) = self.cached(unit_kind, unit_key, &key, &questions)? {
                 if self.prefetched.remove(&key) {
-                    *self.summary.units.entry(unit_kind.into()).or_default() -= 1;
+                    *self.summary.units.entry(count_kind.into()).or_default() -= 1;
                 } else {
                     self.summary.cached += 1;
                 }
@@ -1334,7 +1441,7 @@ impl Runner<'_> {
                 return Ok(Some(cached));
             }
             if self.prefetched.remove(&key) {
-                *self.summary.units.entry(unit_kind.into()).or_default() -= 1;
+                *self.summary.units.entry(count_kind.into()).or_default() -= 1;
                 return Ok(None);
             }
             if !self.prepaid {
@@ -1604,12 +1711,16 @@ impl Runner<'_> {
              WHERE source = 'jev' AND unit_kind = ?1 AND unit_key = ?2 AND cache_key = ?3",
             params![unit_kind, unit_key, key],
         )?;
-        self.conn.execute(
-            "UPDATE classification_result SET superseded_by = -1
-             WHERE source = 'jev' AND unit_kind = ?1 AND unit_key = ?2 AND cache_key <> ?3
-               AND superseded_by IS NULL",
-            params![unit_kind, unit_key, key],
-        )?;
+        // Only answers to the same questions: the task outcome may come from a
+        // request of its own, next to the other task labels.
+        for question in questions.keys() {
+            self.conn.execute(
+                "UPDATE classification_result SET superseded_by = -1
+                 WHERE source = 'jev' AND unit_kind = ?1 AND unit_key = ?2 AND cache_key <> ?3
+                   AND question_id = ?4 AND superseded_by IS NULL",
+                params![unit_kind, unit_key, key, question],
+            )?;
+        }
         Ok(Some(Asked { answers }))
     }
 
@@ -2004,30 +2115,6 @@ impl Runner<'_> {
             );
             self.ask("exchange", &key, &build)?;
         }
-        Ok(())
-    }
-
-    fn label_task(
-        &mut self,
-        session: &SessionRef,
-        turns: &[TurnFacts],
-        task: &TaskRef,
-    ) -> Result<()> {
-        let build = |level: Level| {
-            let built = task_state(
-                &task.harness,
-                turns,
-                &task.turns,
-                task.commits,
-                task.subagents,
-                &task.commit_signals,
-                level,
-            );
-            let questions = task_label_questions(built.level);
-            (built, questions)
-        };
-        let key = task_unit_key(&session.provider, &session.session_id, task.index);
-        self.ask("task", &key, &build)?;
         Ok(())
     }
 
@@ -3003,6 +3090,109 @@ mod tests {
     }
 
     #[test]
+    fn outcome_model_asks_the_outcome_question_on_its_own() -> Result<()> {
+        let (conn, session) = seeded()?;
+        let seen = std::sync::Arc::new(Mutex::new(Vec::<(String, Vec<String>)>::new()));
+        let log = seen.clone();
+        let client = ScriptedClient::new(move |request| {
+            log.lock().unwrap().push((
+                request.model.clone(),
+                request.questions.keys().cloned().collect(),
+            ));
+            Ok(canned_response(request, |name, question| match name {
+                "outcome" => ("answered".into(), 0.9),
+                _ if question["type"] == "noul" => ("false".into(), 0.9),
+                _ if question["type"] == "score" => ("1".into(), 0.6),
+                _ => {
+                    let first = question["criteria"]
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .next()
+                        .unwrap()
+                        .clone();
+                    (first, 0.6)
+                }
+            }))
+        });
+        let mut cfg = config();
+        cfg.backend = Backend::Claude;
+        cfg.claude.outcome_model = Some("claude-sonnet-5-5".into());
+        cfg.concurrency = 1;
+        let passes = Passes {
+            segment: false,
+            feedback: false,
+            labels: true,
+            completion: false,
+            rework: false,
+            stages: false,
+            skills: false,
+            prs: false,
+            starts: false,
+        };
+        let summary = run(
+            &conn,
+            &client,
+            &cfg,
+            std::slice::from_ref(&session),
+            &RunOptions {
+                passes,
+                ..options(1.0)
+            },
+        )?;
+        assert_eq!(summary.units.get("task"), Some(&1));
+        assert_eq!(summary.units.get("task_outcome"), Some(&1));
+        let seen = seen.lock().unwrap().clone();
+        let outcome: Vec<_> = seen
+            .iter()
+            .filter(|(_, q)| q.contains(&"outcome".to_string()))
+            .collect();
+        assert_eq!(outcome.len(), 1, "{seen:?}");
+        assert_eq!(outcome[0].1, vec!["outcome".to_string()]);
+        assert_eq!(outcome[0].0, "claude-code/claude-sonnet-5-5");
+        assert!(
+            seen.iter()
+                .any(|(model, q)| model == "claude-code/claude-haiku-5-5"
+                    && q.contains(&"intent".to_string()))
+        );
+        let (label, model): (String, String) = conn.query_row(
+            "SELECT r.label, r.model_version FROM view_label_effective v
+               JOIN classification_result r ON r.unit_kind = v.unit_kind AND r.unit_key = v.unit_key
+                AND r.question_id = v.question_id AND r.superseded_by IS NULL AND r.source = 'jev'
+             WHERE v.unit_kind = 'task' AND v.unit_key = 'claude|s1|0' AND v.question_id = 'outcome'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(
+            (label.as_str(), model.as_str()),
+            ("answered", "claude-code/claude-sonnet-5-5")
+        );
+        // A second run is served from cache, labels and outcome alike.
+        let before = client.calls();
+        run(
+            &conn,
+            &client,
+            &cfg,
+            std::slice::from_ref(&session),
+            &RunOptions {
+                passes,
+                ..options(1.0)
+            },
+        )?;
+        assert_eq!(client.calls(), before);
+        let intent: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM classification_result WHERE source = 'jev' AND unit_kind = 'task' AND question_id = 'intent' AND superseded_by IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            intent, 1,
+            "the outcome request must not supersede the other labels"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn second_run_is_served_from_cache() -> Result<()> {
         let (conn, session) = seeded()?;
         let client = scripted();
@@ -3188,11 +3378,24 @@ mod tests {
             })?;
         assert_eq!(spend_rows, 0);
         let models: String = conn.query_row(
-            "SELECT group_concat(DISTINCT model_version) FROM classification_result WHERE source='jev'",
+            "SELECT group_concat(model_version) FROM (SELECT DISTINCT model_version
+             FROM classification_result WHERE source='jev' AND question_id != 'outcome'
+             ORDER BY 1)",
             [],
             |r| r.get(0),
         )?;
         assert_eq!(models, "claude-code/claude-haiku-5-5");
+        let outcome_models: String = conn.query_row(
+            "SELECT group_concat(model_version) FROM (SELECT DISTINCT model_version
+             FROM classification_result WHERE source='jev' AND question_id = 'outcome'
+             ORDER BY 1)",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(
+            outcome_models, "claude-code/claude-sonnet-5-5",
+            "Claude asks the outcome of Sonnet by default"
+        );
         let run_row: (String, String) =
             conn.query_row("SELECT model, endpoint FROM classifier_run", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))

@@ -64,6 +64,16 @@ impl Backend {
         }
     }
 
+    /// Model for the task outcome question when the user has not picked one.
+    /// Claude asks it of Sonnet: in the PAC-102 trial Sonnet judged more goals
+    /// right than Haiku and gave the same answer more often across two runs.
+    fn default_outcome_model(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => Some("claude-sonnet-5-5"),
+            Self::Openrouter | Self::Codex => None,
+        }
+    }
+
     fn default_agent_model(self) -> &'static str {
         match self {
             Self::Openrouter => DEFAULT_MODEL,
@@ -81,7 +91,13 @@ pub struct AgentPrefs {
     pub model: Option<String>,
     /// Path of the executable; unset searches `PATH`.
     pub binary: Option<String>,
+    /// Full model id that answers the task outcome question in its own request;
+    /// `off` asks it with the other task labels. Unset uses the backend default.
+    pub outcome_model: Option<String>,
 }
+
+/// `outcome_model` value that keeps the outcome question with the task labels.
+pub const OUTCOME_MODEL_OFF: &str = "off";
 
 /// Claude Code's short aliases move to newer models over time, which would mix
 /// answers of different models under one name.
@@ -227,6 +243,26 @@ impl ClassifierConfig {
                 .as_deref()
                 .unwrap_or(self.backend.default_agent_model()),
         }
+    }
+
+    /// Settings that answer the task outcome question in its own request, or
+    /// `None` when it is asked with the other task labels (OpenRouter, `off`,
+    /// or the same model as the labels).
+    pub fn outcome_config(&self) -> Option<ClassifierConfig> {
+        let agent = self.active_agent()?;
+        let model = match agent.outcome_model.as_deref() {
+            Some(OUTCOME_MODEL_OFF) => return None,
+            Some(model) => model,
+            None => self.backend.default_outcome_model()?,
+        };
+        if model == self.active_model() {
+            return None;
+        }
+        let mut outcome = self.clone();
+        let agent = outcome.active_agent_mut()?;
+        agent.model = Some(model.to_string());
+        agent.outcome_model = Some(OUTCOME_MODEL_OFF.into());
+        Some(outcome)
     }
 
     /// Who answered, as stored with each result and mixed into cache keys. The
@@ -407,6 +443,35 @@ mod tests {
         assert_eq!(config.model_name(), DEFAULT_MODEL);
         assert_eq!(config.endpoint_name(), DEFAULT_ENDPOINT);
         assert_eq!(config.request_limit(None), None);
+    }
+
+    #[test]
+    fn outcome_model_is_a_separate_local_setting() {
+        let mut config = ClassifierConfig::default();
+        assert!(
+            config.outcome_config().is_none(),
+            "OpenRouter asks everything together"
+        );
+        config.backend = Backend::Claude;
+        assert_eq!(
+            config.outcome_config().unwrap().model_name(),
+            "claude-code/claude-sonnet-5-5",
+            "Claude asks the outcome of Sonnet by default"
+        );
+        config.backend = Backend::Codex;
+        assert!(config.outcome_config().is_none(), "Codex has no default");
+        config.backend = Backend::Claude;
+        config.claude.outcome_model = Some("claude-sonnet-5-5".into());
+        let outcome = config.outcome_config().unwrap();
+        assert_eq!(outcome.model_name(), "claude-code/claude-sonnet-5-5");
+        assert!(outcome.outcome_config().is_none());
+        config.claude.outcome_model = Some(OUTCOME_MODEL_OFF.into());
+        assert!(config.outcome_config().is_none());
+        config.claude.outcome_model = Some("claude-haiku-5-5".into());
+        assert!(
+            config.outcome_config().is_none(),
+            "same model needs no extra request"
+        );
     }
 
     #[test]
