@@ -1277,7 +1277,6 @@ fn collect_goal_lifecycle_events(
 }
 
 fn goal_lifecycle_payload(r: &vca::insights::lifecycle::GoalLifecycle) -> Value {
-    let (survived_7d, survived_30d, reason_code) = survival_verdicts(r);
     let merged_prs = r.pull_requests.iter().filter(|p| p.merged).count();
     json!({
         "goal_id": r.goal_id,
@@ -1303,69 +1302,34 @@ fn goal_lifecycle_payload(r: &vca::insights::lifecycle::GoalLifecycle) -> Value 
         "released_at": r.released.as_ref().and_then(|rel| rel.at.clone()),
         "release_via": r.released.as_ref().and_then(|rel| rel.via.split(':').next().map(str::to_string)),
         "survived": r.survived,
-        "survived_7d": survived_7d,
-        "survived_30d": survived_30d,
-        "survival_reason_code": reason_code,
+        "survived_7d": r.survived_7d,
+        "survived_30d": r.survived_30d,
+        "survival_reason_code": survival_reason_code(&r.survival_reason),
         "ai_rework_30d": r.survival.ai_rework_30d,
         "defect_rework_30d": r.survival.defect_rework_30d,
         "bug_fix_30d": r.survival.bug_fix_30d,
     })
 }
 
-/// The 7-day and 30-day verdicts and a stable reason code, following the
-/// order of `lifecycle::judge`. A goal that failed for a reason that does not
-/// depend on time (not done, not landed, reverted) has failed at both marks;
-/// a follow-up seen within 30 days fails the 7-day mark only if it came
-/// within 7 days. A survivor passes a mark once that many days have gone by.
-fn survival_verdicts(
-    r: &vca::insights::lifecycle::GoalLifecycle,
-) -> (Option<bool>, Option<bool>, &'static str) {
-    use vca::insights::lifecycle::{MIN_SURVIVAL_DAYS, SURVIVAL_DAYS, is_done};
-    let s = &r.survival;
-    if r.outcome == "unknown" {
-        return (None, None, "outcome_unknown");
+/// A stable code for the lifecycle's survival reason, so the backend never
+/// parses English. The reason comes from `lifecycle::judge` (or its "so far"
+/// stand-in while the 30-day window is open); `other` means a reason this
+/// client does not know yet.
+fn survival_reason_code(reason: &str) -> &'static str {
+    match reason {
+        "outcome unknown" => "outcome_unknown",
+        "no code" => "no_code",
+        "not landed" => "not_landed",
+        r if r.starts_with("goal ") => "goal_not_done",
+        r if r.starts_with("reverted") => "reverted",
+        r if r.starts_with("bug-fix follow-up") => "bug_fix_followup",
+        r if r.starts_with("defect correction") => "defect_rework",
+        r if r.starts_with("most AI lines removed") => "ai_lines_removed",
+        r if r.starts_with("window open") => "too_recent",
+        r if r.starts_with("survived") && r.ends_with("so far") => "survived_so_far",
+        r if r.starts_with("survived") => "survived_30d",
+        _ => "other",
     }
-    if !is_done(&r.outcome) {
-        return (Some(false), Some(false), "goal_not_done");
-    }
-    if r.commits == 0 {
-        return (None, None, "no_code");
-    }
-    if r.landed_commits == 0 {
-        return (Some(false), Some(false), "not_landed");
-    }
-    if s.reverted {
-        return (Some(false), Some(false), "reverted");
-    }
-    let days = s.days_since_landed.unwrap_or(0);
-    // Passed the 7-day mark: old enough, and no 7-day follow-up.
-    let mark_7d = |failed_7d: bool| {
-        if failed_7d {
-            Some(false)
-        } else if days >= MIN_SURVIVAL_DAYS {
-            Some(true)
-        } else {
-            None
-        }
-    };
-    if s.bug_fix_30d > 0 {
-        return (mark_7d(s.bug_fix_7d > 0), Some(false), "bug_fix_followup");
-    }
-    if s.defect_rework_30d > 0 {
-        // Defect rework is only counted over 30 days; any AI rework in the
-        // first 7 days is the closest 7-day signal.
-        return (mark_7d(s.ai_rework_7d > 0), Some(false), "defect_rework");
-    }
-    if s.ai_lines_landed > 0 && s.ai_lines_removed * 2 > s.ai_lines_landed {
-        return (mark_7d(false), Some(false), "ai_lines_removed");
-    }
-    if days < MIN_SURVIVAL_DAYS {
-        return (None, None, "too_recent");
-    }
-    if days < SURVIVAL_DAYS {
-        return (Some(true), None, "survived_so_far");
-    }
-    (Some(true), Some(true), "survived_30d")
 }
 
 fn append_query_rows<T>(
@@ -2338,13 +2302,11 @@ mod tests {
     }
 
     fn lifecycle_record(
-        outcome: &str,
-        commits: usize,
-        landed: usize,
         survival: vca::insights::lifecycle::Survival,
     ) -> vca::insights::lifecycle::GoalLifecycle {
-        let (survived, survival_reason) =
-            vca::insights::lifecycle::judge(outcome, commits, landed, &survival);
+        use vca::insights::lifecycle::judge;
+        let (survived_7d, _) = judge("done_verified", 1, 1, &survival, 7);
+        let (survived_30d, reason) = judge("done_verified", 1, 1, &survival, 30);
         vca::insights::lifecycle::GoalLifecycle {
             goal_id: "g".into(),
             title: "t".into(),
@@ -2352,7 +2314,7 @@ mod tests {
             work_kind: "feature".into(),
             intent: "build".into(),
             state: "completed".into(),
-            outcome: outcome.into(),
+            outcome: "done_verified".into(),
             outcome_label: None,
             outcome_source: "completion".into(),
             started_at: None,
@@ -2364,158 +2326,111 @@ mod tests {
             tokens: 0,
             cost_usd: None,
             cost_to_completion_usd: None,
-            commits,
-            landed_commits: landed,
-            reverted_commits: usize::from(survival.reverted),
+            commits: 1,
+            landed_commits: 1,
+            reverted_commits: 0,
             first_committed_at: None,
             landed_at: None,
             pull_requests: vec![],
             pr_lookups: 0,
             released: None,
             survival,
-            survived,
-            survival_reason,
+            survived: survived_30d.or(survived_7d),
+            survival_reason: reason,
+            survived_7d,
+            survived_30d,
         }
     }
 
     #[test]
-    fn survival_verdicts_follow_judge_and_split_7_and_30_days() {
-        use vca::insights::lifecycle::Survival;
+    fn every_judge_reason_has_a_reason_code() {
+        use vca::insights::lifecycle::{Survival, judge};
         let days = |d: i64| Survival {
             days_since_landed: Some(d),
             ..Survival::default()
         };
         let cases = [
+            ("unknown", 1, 1, days(40), "outcome_unknown"),
+            ("partial", 1, 1, days(40), "goal_not_done"),
+            ("done_verified", 0, 0, days(40), "no_code"),
+            ("done_verified", 2, 0, Survival::default(), "not_landed"),
             (
-                lifecycle_record("unknown", 1, 1, days(40)),
-                (None, None, "outcome_unknown"),
+                "done_verified",
+                1,
+                1,
+                Survival {
+                    reverted: true,
+                    reverted_30d: 1,
+                    ..days(40)
+                },
+                "reverted",
             ),
             (
-                lifecycle_record("partial", 1, 1, days(40)),
-                (Some(false), Some(false), "goal_not_done"),
+                "done_verified",
+                1,
+                1,
+                Survival {
+                    bug_fix_30d: 1,
+                    ..days(40)
+                },
+                "bug_fix_followup",
             ),
             (
-                lifecycle_record("done_verified", 0, 0, days(40)),
-                (None, None, "no_code"),
+                "done_verified",
+                1,
+                1,
+                Survival {
+                    defect_rework_30d: 1,
+                    ..days(40)
+                },
+                "defect_rework",
             ),
             (
-                lifecycle_record("done_verified", 2, 0, Survival::default()),
-                (Some(false), Some(false), "not_landed"),
+                "done_unverified",
+                1,
+                1,
+                Survival {
+                    ai_lines_landed: 10,
+                    ai_lines_removed: 6,
+                    churn_window_days: Some(14),
+                    ..days(40)
+                },
+                "ai_lines_removed",
             ),
-            (
-                lifecycle_record(
-                    "done_verified",
-                    1,
-                    1,
-                    Survival {
-                        reverted: true,
-                        ..days(2)
-                    },
-                ),
-                (Some(false), Some(false), "reverted"),
-            ),
-            (
-                lifecycle_record(
-                    "done_verified",
-                    1,
-                    1,
-                    Survival {
-                        bug_fix_7d: 1,
-                        bug_fix_30d: 1,
-                        ..days(3)
-                    },
-                ),
-                (Some(false), Some(false), "bug_fix_followup"),
-            ),
-            (
-                lifecycle_record(
-                    "done_verified",
-                    1,
-                    1,
-                    Survival {
-                        bug_fix_30d: 1,
-                        ..days(20)
-                    },
-                ),
-                (Some(true), Some(false), "bug_fix_followup"),
-            ),
-            (
-                lifecycle_record(
-                    "done_verified",
-                    1,
-                    1,
-                    Survival {
-                        defect_rework_30d: 1,
-                        ..days(4)
-                    },
-                ),
-                (None, Some(false), "defect_rework"),
-            ),
-            (
-                lifecycle_record(
-                    "done_unverified",
-                    1,
-                    1,
-                    Survival {
-                        ai_lines_landed: 10,
-                        ai_lines_removed: 6,
-                        ..days(40)
-                    },
-                ),
-                (Some(true), Some(false), "ai_lines_removed"),
-            ),
-            (
-                lifecycle_record("done_verified", 1, 1, days(3)),
-                (None, None, "too_recent"),
-            ),
-            (
-                lifecycle_record("done_verified", 1, 1, days(10)),
-                (Some(true), None, "survived_so_far"),
-            ),
-            (
-                lifecycle_record("done_verified", 1, 1, days(30)),
-                (Some(true), Some(true), "survived_30d"),
-            ),
+            ("done_verified", 1, 1, days(10), "too_recent"),
+            ("done_verified", 1, 1, days(40), "survived_30d"),
         ];
-        for (record, expected) in cases {
-            let got = survival_verdicts(&record);
-            assert_eq!(
-                got, expected,
-                "{} / {}",
-                record.outcome, record.survival_reason
-            );
-            // The 30-day verdict never contradicts the record's own verdict.
-            if let (Some(at_30), Some(overall)) = (got.1, record.survived) {
-                assert_eq!(at_30, overall, "{}", record.survival_reason);
-            }
-            if record.survived.is_none() {
-                assert_eq!(got.1, None, "{}", record.survival_reason);
-            }
+        for (outcome, commits, landed, survival, code) in cases {
+            let (_, reason) = judge(outcome, commits, landed, &survival, 30);
+            assert_eq!(survival_reason_code(&reason), code, "{reason}");
         }
+        assert_eq!(
+            survival_reason_code("survived 12 days so far"),
+            "survived_so_far"
+        );
+        assert_eq!(survival_reason_code("something new"), "other");
     }
 
     #[test]
     fn goal_lifecycle_payload_has_no_day_counter() {
         use vca::insights::lifecycle::Survival;
-        let a = lifecycle_record(
-            "done_verified",
-            1,
-            1,
-            Survival {
-                days_since_landed: Some(12),
+        let at = |d: i64| {
+            let mut r = lifecycle_record(Survival {
+                days_since_landed: Some(d),
                 ..Survival::default()
-            },
-        );
-        let b = lifecycle_record(
-            "done_verified",
-            1,
-            1,
-            Survival {
-                days_since_landed: Some(13),
-                ..Survival::default()
-            },
+            });
+            // The record's own "so far" reason while the 30-day window is open.
+            r.survival_reason = format!("survived {d} days so far");
+            r
+        };
+        let (a, b) = (
+            goal_lifecycle_payload(&at(12)),
+            goal_lifecycle_payload(&at(13)),
         );
         // A goal is not re-sent every day while nothing about it changes.
-        assert_eq!(goal_lifecycle_payload(&a), goal_lifecycle_payload(&b));
+        assert_eq!(a, b);
+        assert_eq!(a["survived_7d"], json!(true));
+        assert_eq!(a["survived_30d"], Value::Null);
+        assert_eq!(a["survival_reason_code"], json!("survived_so_far"));
     }
 }
