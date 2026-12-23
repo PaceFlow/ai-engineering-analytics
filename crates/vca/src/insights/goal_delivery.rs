@@ -309,6 +309,7 @@ pub fn refresh(conn: &Connection) -> Result<usize> {
     }
 
     attach_releases(conn, &candidates, &repos, &mut rows)?;
+    attach_cherry_picked(&candidates, &repos, &mut rows);
     attach_deployments(conn, &candidates, &mut rows)?;
 
     conn.execute_batch("SAVEPOINT goal_delivery")?;
@@ -533,9 +534,20 @@ struct RepoGit {
     /// Tags reachable from the mainline, in creation order. Tags on rewritten or side
     /// history (backups, experiments) are left out.
     tags: Vec<Tag>,
-    /// Repositories that release by merging `staging` into `main`: the branch name and, for
-    /// each commit on it, when it reached `main` (its first-parent commit's committer date).
-    main_merge: Option<(String, HashMap<String, String>)>,
+    /// Repositories that release by merging (or cherry-picking) `staging` into `main`.
+    main_merge: Option<MainMerge>,
+}
+
+/// How a staging→main repository's `main` branch was built.
+struct MainMerge {
+    /// Branch name, e.g. `main`.
+    branch: String,
+    main_ref: &'static str,
+    /// Each commit on main and when it reached main (its first-parent commit's committer date).
+    reached: HashMap<String, String>,
+    /// Main commits by the PR number at the end of their subject (`… (#123)`), the earliest
+    /// to reach main per number. A release bot that cherry-picks keeps these subjects.
+    by_pr: HashMap<i64, String>,
 }
 
 impl RepoGit {
@@ -578,7 +590,7 @@ fn ref_exists(root: &str, name: &str) -> bool {
 
 /// For a repository with both a `staging` and a `main` (or `master`) branch, each commit on
 /// main with the time it reached main. `None` for any other branch layout.
-fn staging_flow(root: &str) -> Option<(String, HashMap<String, String>)> {
+fn staging_flow(root: &str) -> Option<MainMerge> {
     let main = staging_main_refs(root)?;
     let mut parents: HashMap<String, Vec<String>> = HashMap::new();
     for line in git(root, &["rev-list", "--parents", main])?.lines() {
@@ -605,7 +617,157 @@ fn staging_flow(root: &str) -> Option<(String, HashMap<String, String>)> {
             reached.insert(x, at.to_string());
         }
     }
-    Some((main.rsplit('/').next().unwrap_or(main).to_string(), reached))
+    let pr_subject = regex::Regex::new(r"\(#(\d+)\)\s*$").expect("valid regex");
+    let mut by_pr: HashMap<i64, String> = HashMap::new();
+    for line in git(root, &["log", "--format=%H%x00%s", main])?.lines() {
+        let Some((sha, subject)) = line.split_once('\0') else {
+            continue;
+        };
+        let Some(number) = pr_subject
+            .captures(subject)
+            .and_then(|c| c[1].parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let at = |s: &str| reached.get(s).and_then(|t| parse_ts(t));
+        let earlier = by_pr.get(&number).is_none_or(|known| at(sha) < at(known));
+        if earlier {
+            by_pr.insert(number, sha.to_string());
+        }
+    }
+    Some(MainMerge {
+        branch: main.rsplit('/').next().unwrap_or(main).to_string(),
+        main_ref: main,
+        reached,
+        by_pr,
+    })
+}
+
+/// `git patch-id --stable` of the diffs `git <args>` prints: patch id → commit.
+fn patch_ids(root: &str, args: &[&str]) -> HashMap<String, String> {
+    use std::process::Stdio;
+    let dir = crate::path_utils::on_disk_str(root);
+    let Ok(mut source) = Command::new("git")
+        .arg("-C")
+        .arg(&dir)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return HashMap::new();
+    };
+    let Some(diffs) = source.stdout.take() else {
+        return HashMap::new();
+    };
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&dir)
+        .args(["patch-id", "--stable"])
+        .stdin(diffs)
+        .stderr(Stdio::null())
+        .output();
+    let _ = source.wait();
+    let Ok(out) = out else {
+        return HashMap::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (patch, sha) = line.split_once(' ')?;
+            Some((patch.to_string(), sha.trim().to_string()))
+        })
+        .collect()
+}
+
+/// Goal commits that reached `main` as a copy (a release bot's cherry-pick has a new SHA):
+/// matched to the main commit carrying their PR number in its subject, or else to the main
+/// commit with the same patch id. The copy reaching main is the release (`main_merge`).
+fn attach_cherry_picked(
+    candidates: &BTreeMap<String, Candidate>,
+    repos: &HashMap<String, RepoGit>,
+    rows: &mut [CommitDelivery],
+) {
+    let mut by_root: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        if row.release.is_none() {
+            by_root
+                .entry(candidates[&row.commit_sha].repo_root.clone())
+                .or_default()
+                .push(index);
+        }
+    }
+    for (root, indexes) in by_root {
+        let Some(repo) = repos.get(&root).filter(|r| r.tags.is_empty()) else {
+            continue;
+        };
+        let Some(main) = &repo.main_merge else {
+            continue;
+        };
+        let release = |sha: &str| {
+            main.reached.get(sha).map(|at| ReleaseLink {
+                tag: main.branch.clone(),
+                kind: "main_merge".into(),
+                at: Some(at.clone()),
+                url: None,
+            })
+        };
+        let mut unmatched = vec![];
+        for index in indexes {
+            let row = &mut rows[index];
+            let merged = row.landed || row.pr_state == "merged";
+            let copy = row
+                .pr
+                .as_ref()
+                .filter(|_| merged)
+                .and_then(|pr| main.by_pr.get(&pr.number));
+            match copy.and_then(|sha| release(sha)) {
+                Some(link) => row.release = Some(link),
+                None => unmatched.push(index),
+            }
+        }
+        if unmatched.is_empty() {
+            continue;
+        }
+        // Patch ids of main's own commits since a day before the oldest unmatched goal commit.
+        let since = unmatched
+            .iter()
+            .filter_map(|i| candidates[&rows[*i].commit_sha].committed_at.as_deref())
+            .filter_map(parse_ts)
+            .min()
+            .and_then(|ms| chrono::DateTime::<Utc>::from_timestamp_millis(ms - 86_400_000))
+            .map(|t| format!("--since={}", t.to_rfc3339()));
+        let mut args = vec!["log", "--no-merges", "--no-color", "-p", main.main_ref];
+        if let Some(since) = since.as_deref() {
+            args.push(since);
+        }
+        let on_main = patch_ids(&root, &args);
+        if on_main.is_empty() {
+            continue;
+        }
+        let shas: Vec<String> = unmatched
+            .iter()
+            .map(|i| rows[*i].commit_sha.clone())
+            .collect();
+        let mut goal_patches: HashMap<String, String> = HashMap::new();
+        for chunk in shas.chunks(200) {
+            let mut args = vec!["show", "--no-color", "-p"];
+            args.extend(chunk.iter().map(String::as_str));
+            for (patch, sha) in patch_ids(&root, &args) {
+                goal_patches.insert(sha, patch);
+            }
+        }
+        for index in unmatched {
+            let row = &mut rows[index];
+            if let Some(link) = goal_patches
+                .get(&row.commit_sha)
+                .and_then(|patch| on_main.get(patch))
+                .and_then(|sha| release(sha))
+            {
+                row.release = Some(link);
+            }
+        }
+    }
 }
 
 /// The `main` (or `master`) ref of a repository that also has a `staging` branch.
@@ -751,14 +913,14 @@ fn attach_releases(
             first.insert((root.to_string(), sha), link);
         }
         if repo.tags.is_empty()
-            && let Some((branch, reached)) = &repo.main_merge
+            && let Some(main) = &repo.main_merge
         {
             for sha in &targets {
-                if let Some(at) = reached.get(sha) {
+                if let Some(at) = main.reached.get(sha) {
                     first.insert(
                         (root.to_string(), sha.clone()),
                         ReleaseLink {
-                            tag: branch.clone(),
+                            tag: main.branch.clone(),
                             kind: "main_merge".into(),
                             at: Some(at.clone()),
                             url: None,
@@ -1506,6 +1668,57 @@ mod tests {
         assert_eq!(c.release_flow, "main_merge");
         assert_eq!(c.released, 1);
         assert!(!render_coverage(&coverage(&conn)?).contains("so no releases"));
+        Ok(())
+    }
+
+    #[test]
+    fn release_bot_cherry_picks_count_as_main_merge_by_pr_number_or_patch_id() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = dir.path();
+        run(repo, &["init", "-q", "-b", "main"]);
+        commit(repo, "a", "start");
+        run(repo, &["checkout", "-q", "-b", "staging"]);
+        let by_number = commit(repo, "b", "add b");
+        let by_patch = commit(repo, "c", "add c");
+        let waiting = commit(repo, "d", "add d");
+        // The release bot copies two commits onto main; the copies get new SHAs.
+        run(repo, &["checkout", "-q", "main"]);
+        commit(repo, "z", "main moves on");
+        run(repo, &["cherry-pick", "-n", &by_number]);
+        run(repo, &["commit", "-q", "-m", "release: add b (#12)"]);
+        let number_copy_at = run(repo, &["log", "-1", "--format=%cI"]);
+        run(repo, &["cherry-pick", &by_patch]);
+        let patch_copy_at = run(repo, &["log", "-1", "--format=%cI"]);
+        let root = root_of(repo);
+
+        let conn = Connection::open_in_memory()?;
+        crate::db::init_app_schema(&conn)?;
+        credit(&conn, "number", &root, &by_number, false, 1);
+        credit(&conn, "patch", &root, &by_patch, true, 2);
+        credit(&conn, "waiting", &root, &waiting, false, 3);
+        conn.execute(
+            "INSERT INTO fact_github_pull_request (repo_key, pr_number, state, draft_flag, merged_at)
+             VALUES ('git:github.com/org/app', 12, 'closed', 0, '2020-01-03T00:00:00Z')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO fact_github_commit_pr_lookup (repo_key, commit_sha, status, owning_pr_number, last_checked_at)
+             VALUES ('git:github.com/org/app', ?1, 'resolved', 12, '2020-01-05T00:00:00Z')",
+            [&by_number],
+        )?;
+
+        refresh(&conn)?;
+        let goals = for_goals(&conn)?;
+        let number = goals["number"].first_release.as_ref().expect("released");
+        assert_eq!(
+            (number.kind.as_str(), number.tag.as_str()),
+            ("main_merge", "main")
+        );
+        assert_eq!(number.at.as_deref(), Some(number_copy_at.as_str()));
+        let patch = goals["patch"].first_release.as_ref().expect("released");
+        assert_eq!(patch.kind, "main_merge");
+        assert_eq!(patch.at.as_deref(), Some(patch_copy_at.as_str()));
+        assert!(goals["waiting"].first_release.is_none());
         Ok(())
     }
 

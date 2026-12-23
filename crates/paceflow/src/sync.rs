@@ -1243,7 +1243,7 @@ fn collect_goal_lifecycle_events(
     use vca::insights::lifecycle;
     let opts = lifecycle::Options {
         now_ms: chrono::Utc::now().timestamp_millis(),
-        git_tags: true,
+        refresh_delivery: true,
     };
     let records = lifecycle::records(conn, items, &opts)?;
     let mut owner = conn.prepare(GOAL_OWNER_SQL)?;
