@@ -5,7 +5,7 @@
 use serde_json::{Map, Value, json};
 
 /// Bump when instructions or criteria change; cached results are keyed by it.
-pub const QUESTION_SET_VERSION: &str = "2026-12-q2-waiting-step-1";
+pub const QUESTION_SET_VERSION: &str = "2026-12-q3-goal-shift-1";
 pub const SKILL_QUESTION_VERSION: &str = "2026-10-skill-q1";
 
 pub const SKILL_FOLLOW_THROUGH: [(&str, &str); 4] = [
@@ -641,7 +641,7 @@ pub const GOAL_SHIFTS: [(&str, &str); 3] = [
     ),
     (
         "new_goal",
-        "Starts a different goal: a new request whose work would be done and judged on its own, even if it is in the same repository or came up during the earlier work.",
+        "Starts a different goal: a new request whose work would be done and judged on its own, even if it is in the same repository, comes minutes later or came up during the earlier work. A request about a different thing (another site, account, file, feature or system) after the earlier work was done is a new goal.",
     ),
     (
         "not_task_work",
@@ -657,7 +657,7 @@ pub fn goal_shift_questions(turn_indices: &[i64]) -> Map<String, Value> {
         questions.insert(
             format!("turn_{index}"),
             choice(
-                &format!("Does the user's message in turn {index} continue the goal worked on just before it, or start a different goal? A goal is one thing the user wants done."),
+                &format!("Does the user's message in turn {index} continue the goal worked on just before it, or start a different goal? A goal is one thing the user wants done. Compare turn {index}'s own message with the request that started the goal it would continue."),
                 &GOAL_SHIFTS,
             ),
         );

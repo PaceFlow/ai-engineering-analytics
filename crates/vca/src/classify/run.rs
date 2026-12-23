@@ -30,6 +30,51 @@ use crate::classify::state::{
 const MAX_COMPLETION_OPTIONS: usize = 250;
 /// User turns judged per batched segmentation request.
 const SEGMENT_BATCH_TURNS: usize = 30;
+/// Shortest message that counts as a repeated request. Shorter repeats ("go",
+/// "continue") are replies, not requests.
+const REPEAT_MIN_CHARS: usize = 80;
+
+/// Turns (by position) whose message repeats an earlier turn's message word
+/// for word, alone or with more text after it, mapped to the first such
+/// earlier turn. A platform re-run or a re-sent prompt continues the goal it
+/// repeats, so it is not asked about.
+fn repeated_requests(turns: &[TurnFacts]) -> BTreeMap<usize, usize> {
+    let mut earlier: Vec<(usize, String)> = Vec::new();
+    let mut repeats = BTreeMap::new();
+    for (position, turn) in turns.iter().enumerate() {
+        let text = turn.user.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.chars().count() < REPEAT_MIN_CHARS {
+            continue;
+        }
+        let repeated = earlier.iter().find(|(_, before)| {
+            text == *before
+                || text
+                    .strip_prefix(before.as_str())
+                    .is_some_and(|rest| rest.starts_with([' ', ',', '.', ';', ':', '!', '?']))
+        });
+        match repeated {
+            Some((first, _)) => {
+                repeats.insert(position, *first);
+            }
+            None => earlier.push((position, text)),
+        }
+    }
+    repeats
+}
+
+/// Turn positions that batched segmentation asks about: every turn after the
+/// first that is neither overridden nor a repeated request.
+fn segment_judged(
+    turns: &[TurnFacts],
+    overrides: &BTreeMap<i64, i64>,
+    repeats: &BTreeMap<usize, usize>,
+) -> Vec<usize> {
+    (1..turns.len())
+        .filter(|position| {
+            !overrides.contains_key(&turns[*position].index) && !repeats.contains_key(position)
+        })
+        .collect()
+}
 
 /// The task label questions for one request: all of them, or with the outcome
 /// question split into its own request (`outcome_only` picks that request).
@@ -1962,11 +2007,13 @@ impl Runner<'_> {
             })?
             .collect::<rusqlite::Result<_>>()?
         };
-        let judged: Vec<usize> = (1..turns.len())
-            .filter(|position| !overrides.contains_key(&turns[*position].index))
-            .collect();
+        let repeats = repeated_requests(turns);
+        let judged = segment_judged(turns, &overrides, &repeats);
         let mut shifts: HashMap<i64, (String, Option<f64>)> = HashMap::new();
-        let mut answered = 0usize;
+        let mut answered = repeats
+            .keys()
+            .filter(|position| !overrides.contains_key(&turns[**position].index))
+            .count();
         for (batch_number, batch) in judged.chunks(SEGMENT_BATCH_TURNS).enumerate() {
             if self.stopped() {
                 break;
@@ -2005,6 +2052,10 @@ impl Runner<'_> {
             }
             if position == 0 {
                 assigned.push((0, None));
+                continue;
+            }
+            if let Some(&earlier) = repeats.get(&position) {
+                assigned.push((assigned[earlier].0, Some(1.0)));
                 continue;
             }
             let previous = assigned[position - 1].0;
@@ -2714,7 +2765,28 @@ pub fn preview(
             };
             (built, questions, key)
         }
-        other => anyhow::bail!("unknown pass '{other}' (segment, feedback, labels, completion)"),
+        "conversation" => {
+            let batch_number = unit.unwrap_or(0).max(0) as usize;
+            let repeats = repeated_requests(&turns);
+            let judged = segment_judged(&turns, &BTreeMap::new(), &repeats);
+            let batch = judged
+                .chunks(SEGMENT_BATCH_TURNS)
+                .nth(batch_number)
+                .ok_or_else(|| anyhow::anyhow!("no conversation batch {batch_number}"))?;
+            let indices: Vec<i64> = batch
+                .iter()
+                .map(|position| turns[*position].index)
+                .collect();
+            let key = format!("{}|{}|{batch_number}", session.provider, session.session_id);
+            (
+                conversation_state(&turns, batch, level),
+                goal_shift_questions(&indices),
+                key,
+            )
+        }
+        other => anyhow::bail!(
+            "unknown pass '{other}' (segment, conversation, feedback, labels, completion)"
+        ),
     };
     let request = DecisionRequest {
         model: config.model_name(),
@@ -3087,6 +3159,57 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_repeated_request_continues_the_goal_it_repeats_without_asking() {
+        let prompt = "You are running as a local coding agent. Your assigned issue ID is 42. \
+                      Start by reading the issue, then complete it.";
+        let turn = |index: i64, user: &str| TurnFacts {
+            index,
+            user: user.into(),
+            ..TurnFacts::default()
+        };
+        let turns = vec![
+            turn(0, prompt),
+            turn(1, "go"),
+            turn(
+                2,
+                "Now a separate thing: rename the config file and update every caller of it.",
+            ),
+            // The platform ran the same issue again with the same prompt.
+            turn(3, &prompt.replace(". Start", ".\n\n  Start")),
+            turn(4, "go"),
+            // The same prompt again with a few words added.
+            turn(5, &format!("{prompt} It's a bug fix.")),
+            // Longer than the first prompt but not a re-send of it.
+            turn(6, &format!("{prompt}Extra")),
+        ];
+        let repeats = repeated_requests(&turns);
+        assert_eq!(
+            repeats,
+            BTreeMap::from([(3, 0), (5, 0)]),
+            "whitespace differences and added words still repeat; a short 'go' is a reply, \
+             not a request"
+        );
+        let overrides = BTreeMap::from([(2, 5)]);
+        assert_eq!(segment_judged(&turns, &overrides, &repeats), vec![1, 4, 6]);
+    }
+
+    #[test]
+    fn goal_shift_question_names_a_finished_goal_followed_by_another_thing() {
+        let questions = goal_shift_questions(&[3]);
+        let question = &questions["turn_3"];
+        let new_goal = question["criteria"]["new_goal"].as_str().unwrap();
+        assert!(new_goal.contains("different thing"), "{new_goal}");
+        assert!(new_goal.contains("minutes later"), "{new_goal}");
+        assert!(
+            question["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("request that started the goal"),
+            "{question}"
+        );
     }
 
     #[test]

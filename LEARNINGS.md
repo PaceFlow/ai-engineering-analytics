@@ -25,6 +25,10 @@ its own it repeats the conversation once per turn.
   check at least twice and report agreement before trusting a few points of accuracy.
 - Claude's outcome question goes to Sonnet in its own request (`--outcome-model`). On the PAC-102
   goals Sonnet scored 31 and 28 of 39 against Haiku's 26, and its two runs agreed on 33 of 39.
+- Read the request before blaming the model: `classify preview <session> --pass conversation`.
+  Haiku joined a finished goal with an unrelated next request ("turn off focus guard", then
+  "work on my Toptal profile") even with the state correct; the `new_goal` wording now names
+  that case. A re-sent prompt (Multica re-running an issue) is decided by rule, not asked.
 
 ## A landed commit is not always the commit a release holds (2026-12)
 

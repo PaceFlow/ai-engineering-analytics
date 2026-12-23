@@ -298,10 +298,11 @@ pub enum ClassifyCommands {
     Preview {
         /// Session id, prefix or provider:id
         session: String,
-        /// segment | feedback | labels | completion
+        /// segment | conversation | feedback | labels | completion (conversation is
+        /// the one-request segmentation used when stages are off)
         #[arg(long, default_value = "labels")]
         pass: String,
-        /// Turn (segment, feedback) or task (labels, completion) index
+        /// Turn (segment, feedback), batch (conversation) or task (labels, completion) index
         #[arg(long)]
         unit: Option<i64>,
         /// Content level override
