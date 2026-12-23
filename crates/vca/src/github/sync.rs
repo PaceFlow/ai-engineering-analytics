@@ -24,6 +24,7 @@ const PER_REPO_CONCURRENCY: usize = 2;
 const OPEN_PR_REFRESH_TTL_HOURS: i64 = 6;
 const ISSUE_SCAN_TTL_HOURS: i64 = 6;
 const RELEASE_FETCH_TTL_HOURS: i64 = 6;
+const COMMIT_LOOKUP_RETRY_TTL_HOURS: i64 = 6;
 
 type PullRequestKey = (String, i64);
 
@@ -486,9 +487,13 @@ fn persist_commit_lookup_results(
     let mut upsert_pr = tx.prepare_cached(
         "INSERT INTO fact_github_pull_request (
             repo_key, pr_number, state, draft_flag, created_at, updated_at, closed_at,
-            merged_at, base_ref, head_ref, html_url, removed_hashes_complete_flag
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            merged_at, base_ref, head_ref, html_url, removed_hashes_complete_flag,
+            merge_commit_sha
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            -- '' marks a merged PR GitHub gave no merge commit for, so it is not refetched.
+            CASE WHEN ?8 IS NOT NULL THEN COALESCE(?13, '') ELSE ?13 END)
          ON CONFLICT(repo_key, pr_number) DO UPDATE SET
+            merge_commit_sha = excluded.merge_commit_sha,
             state = excluded.state,
             draft_flag = excluded.draft_flag,
             created_at = excluded.created_at,
@@ -580,9 +585,13 @@ fn persist_pull_request_refresh_results(
     let mut upsert_pr = tx.prepare_cached(
         "INSERT INTO fact_github_pull_request (
             repo_key, pr_number, state, draft_flag, created_at, updated_at, closed_at,
-            merged_at, base_ref, head_ref, html_url, removed_hashes_complete_flag
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            merged_at, base_ref, head_ref, html_url, removed_hashes_complete_flag,
+            merge_commit_sha
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            -- '' marks a merged PR GitHub gave no merge commit for, so it is not refetched.
+            CASE WHEN ?8 IS NOT NULL THEN COALESCE(?13, '') ELSE ?13 END)
          ON CONFLICT(repo_key, pr_number) DO UPDATE SET
+            merge_commit_sha = excluded.merge_commit_sha,
             state = excluded.state,
             draft_flag = excluded.draft_flag,
             created_at = excluded.created_at,
@@ -656,9 +665,13 @@ fn persist_issue_scan_results(
     let mut upsert_pr = tx.prepare_cached(
         "INSERT INTO fact_github_pull_request (
             repo_key, pr_number, state, draft_flag, created_at, updated_at, closed_at,
-            merged_at, base_ref, head_ref, html_url, removed_hashes_complete_flag
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            merged_at, base_ref, head_ref, html_url, removed_hashes_complete_flag,
+            merge_commit_sha
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            -- '' marks a merged PR GitHub gave no merge commit for, so it is not refetched.
+            CASE WHEN ?8 IS NOT NULL THEN COALESCE(?13, '') ELSE ?13 END)
          ON CONFLICT(repo_key, pr_number) DO UPDATE SET
+            merge_commit_sha = excluded.merge_commit_sha,
             state = excluded.state,
             draft_flag = excluded.draft_flag,
             created_at = excluded.created_at,
@@ -780,7 +793,8 @@ fn upsert_pull_request(
         pull_request.base_ref,
         pull_request.head_ref,
         pull_request.html_url,
-        removed_hashes_complete_flag.map(i64::from)
+        removed_hashes_complete_flag.map(i64::from),
+        pull_request.merge_commit_sha
     ])?;
     Ok(())
 }
@@ -893,6 +907,8 @@ fn count_github_repos(conn: &Connection) -> Result<usize> {
 }
 
 fn load_commit_lookup_work_items(conn: &Connection) -> Result<Vec<CommitLookupWorkItem>> {
+    let retry_cutoff = (Utc::now() - Duration::hours(COMMIT_LOOKUP_RETRY_TTL_HOURS))
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
     let mut statement = conn.prepare(
         "SELECT DISTINCT o.repo_root, o.repo_key, o.commit_sha
          FROM event_commit_outcome o
@@ -901,6 +917,8 @@ fn load_commit_lookup_work_items(conn: &Connection) -> Result<Vec<CommitLookupWo
           AND lu.commit_sha = o.commit_sha
          WHERE o.repo_key LIKE 'git:github.com/%'
            AND COALESCE(lu.status, '') != 'resolved'
+           -- A failed or empty answer is asked again only after the TTL, not on every ingest.
+           AND NOT (COALESCE(lu.status, '') IN ('failed', 'no_pr') AND lu.last_checked_at >= ?1)
            AND (
              o.heavy_ai_flag = 1
              -- Other goal commits, so each goal's PR is known. Checked until they land;
@@ -916,7 +934,7 @@ fn load_commit_lookup_work_items(conn: &Connection) -> Result<Vec<CommitLookupWo
            )
          ORDER BY o.repo_key, o.commit_sha",
     )?;
-    let rows = statement.query_map([], |row| {
+    let rows = statement.query_map([&retry_cutoff], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -949,13 +967,17 @@ fn load_open_pull_request_refresh_items(
     stale_cutoff: &str,
 ) -> Result<Vec<PullRequestRefreshWorkItem>> {
     let mut statement = conn.prepare(
-        "SELECT pr.repo_key, pr.pr_number, ss.last_open_pr_refresh_at
+        "SELECT pr.repo_key, pr.pr_number, ss.last_open_pr_refresh_at,
+                pr.merged_at IS NOT NULL AND pr.merge_commit_sha IS NULL
          FROM fact_github_pull_request pr
          LEFT JOIN fact_github_sync_state ss
            ON ss.repo_key = pr.repo_key
          WHERE pr.repo_key LIKE 'git:github.com/%'
-           AND pr.state = 'open'
-           AND pr.merged_at IS NULL
+           AND (
+             (pr.state = 'open' AND pr.merged_at IS NULL)
+             -- Merged before merge commits were stored: fetched once to learn the landing commit.
+             OR (pr.merged_at IS NOT NULL AND pr.merge_commit_sha IS NULL)
+           )
          ORDER BY pr.repo_key, pr.pr_number",
     )?;
     let rows = statement.query_map([], |row| {
@@ -963,18 +985,19 @@ fn load_open_pull_request_refresh_items(
             row.get::<_, String>(0)?,
             row.get::<_, i64>(1)?,
             row.get::<_, Option<String>>(2)?,
+            row.get::<_, bool>(3)?,
         ))
     })?;
 
     let mut items = Vec::new();
     for row in rows {
-        let (repo_key, pr_number, last_open_pr_refresh_at) = row?;
+        let (repo_key, pr_number, last_open_pr_refresh_at, needs_merge_commit) = row?;
         let key = (repo_key.clone(), pr_number);
         let repo_is_stale = last_open_pr_refresh_at
             .as_deref()
             .map(|value| value < stale_cutoff)
             .unwrap_or(true);
-        if !repo_is_stale && !touched_pull_requests.contains(&key) {
+        if !repo_is_stale && !needs_merge_commit && !touched_pull_requests.contains(&key) {
             continue;
         }
         let Some((owner, name)) = event_identity::github_repo_from_repo_key(&repo_key) else {
@@ -1392,6 +1415,7 @@ mod tests {
                         base_ref: Some("main".to_string()),
                         head_ref: Some("feature".to_string()),
                         html_url: Some("https://github.com/PaceFlow/repo/pull/1".to_string()),
+                        merge_commit_sha: None,
                     })
                 })
         }
@@ -1512,6 +1536,7 @@ mod tests {
             base_ref: Some("main".to_string()),
             head_ref: Some("feature-a".to_string()),
             html_url: None,
+            merge_commit_sha: None,
         };
         let later = PullRequestRecord {
             number: 2,
@@ -1524,6 +1549,7 @@ mod tests {
             base_ref: Some("main".to_string()),
             head_ref: Some("feature-b".to_string()),
             html_url: None,
+            merge_commit_sha: None,
         };
 
         assert_eq!(
@@ -1560,6 +1586,7 @@ mod tests {
                     base_ref: Some("main".to_string()),
                     head_ref: Some("feature-a".to_string()),
                     html_url: None,
+                    merge_commit_sha: None,
                 },
                 PullRequestRecord {
                     number: 18,
@@ -1572,6 +1599,7 @@ mod tests {
                     base_ref: Some("main".to_string()),
                     head_ref: Some("feature-b".to_string()),
                     html_url: None,
+                    merge_commit_sha: None,
                 },
             ]),
         );
@@ -1714,6 +1742,7 @@ mod tests {
                 base_ref: Some("main".to_string()),
                 head_ref: Some("feature-a".to_string()),
                 html_url: Some("https://github.com/PaceFlow/repo/pull/12".to_string()),
+                merge_commit_sha: None,
             }]),
         );
 
@@ -1786,6 +1815,7 @@ mod tests {
                 base_ref: Some("main".to_string()),
                 head_ref: Some("fix-bug".to_string()),
                 html_url: Some("https://github.com/PaceFlow/repo/pull/19".to_string()),
+                merge_commit_sha: None,
             }),
         );
         api.insert_pull_files_response(
@@ -1893,6 +1923,7 @@ mod tests {
                 base_ref: Some("main".to_string()),
                 head_ref: Some("fix-bug".to_string()),
                 html_url: Some("https://github.com/PaceFlow/repo/pull/19".to_string()),
+                merge_commit_sha: None,
             }),
         );
         api.insert_pull_files_response(
@@ -1998,6 +2029,7 @@ mod tests {
                 base_ref: Some("main".to_string()),
                 head_ref: Some("fix-bug".to_string()),
                 html_url: Some("https://github.com/PaceFlow/repo/pull/19".to_string()),
+                merge_commit_sha: None,
             }),
         );
         api.insert_pull_files_response(

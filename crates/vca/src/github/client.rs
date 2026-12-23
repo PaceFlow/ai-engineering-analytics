@@ -108,8 +108,11 @@ impl ReqwestGitHubApi {
             HeaderValue::from_static("2022-11-28"),
         );
 
+        // Bounded so a stalled connection cannot hang ingest.
         let client = reqwest::Client::builder()
             .default_headers(headers)
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
             .build()
             .context("build GitHub HTTP client")?;
 
@@ -342,6 +345,7 @@ struct PullRequestResponse {
     closed_at: Option<String>,
     merged_at: Option<String>,
     html_url: Option<String>,
+    merge_commit_sha: Option<String>,
     base: PullRequestBranchRef,
     head: PullRequestBranchRef,
 }
@@ -365,6 +369,7 @@ impl From<PullRequestResponse> for PullRequestRecord {
             base_ref: value.base.git_ref,
             head_ref: value.head.git_ref,
             html_url: value.html_url,
+            merge_commit_sha: value.merge_commit_sha,
         }
     }
 }

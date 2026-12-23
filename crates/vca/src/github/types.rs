@@ -17,6 +17,8 @@ pub struct PullRequestRecord {
     pub base_ref: Option<String>,
     pub head_ref: Option<String>,
     pub html_url: Option<String>,
+    /// The commit the PR put on its base branch: merge, squash or last rebased commit.
+    pub merge_commit_sha: Option<String>,
 }
 
 /// A published GitHub release, keyed by the tag it points at.

@@ -14,7 +14,9 @@ were squash-merged. `event_commit_outcome.merged_to_mainline_flag` is set when t
 
 **Rule:** check release and deployment containment against the *landing* commit: the commit
 itself only when it is in mainline history, otherwise its PR's merge or squash commit
-(`goal_delivery::refresh` stores it as `landing_sha`). Walk tags once each with
+(`goal_delivery::refresh` stores it as `landing_sha`), and only when that commit is in mainline
+history. Read only tags reachable from the mainline (`for-each-ref --merged`): backup tags on
+rewritten history otherwise "release" commits that never shipped. Walk tags once each with
 `git rev-list <tag> --not <earlier tags>`, not one `git tag --contains` per commit.
 ## Every task has an outcome label, but most are not from the goal checker (2026-12)
 

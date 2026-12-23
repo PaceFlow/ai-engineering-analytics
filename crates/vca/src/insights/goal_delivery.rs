@@ -65,7 +65,8 @@ pub struct PrLink {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ReleaseLink {
     pub tag: String,
-    /// `tag` or `github_release`.
+    /// `tag`, `github_release`, or `main_merge` (a staging→main repository without tags;
+    /// `tag` then holds the branch name).
     pub kind: String,
     pub at: Option<String>,
     pub url: Option<String>,
@@ -130,7 +131,10 @@ pub struct RepoCoverage {
     pub landed_without_pr: usize,
     pub released: usize,
     pub deployed: usize,
+    /// Tags on the mainline.
     pub tags_seen: bool,
+    /// How releases are read: `tags`, `main_merge` (staging merged into main), or `none`.
+    pub release_flow: String,
     pub github_releases: usize,
     pub pr_sources: BTreeMap<String, usize>,
 }
@@ -212,6 +216,13 @@ pub fn refresh(conn: &Connection) -> Result<usize> {
         .filter_map(|(member, sha)| Some((work.get(member)?, sha)))
         .collect();
     let candidates = load_candidates(conn, &shas)?;
+    let repos: HashMap<String, RepoGit> = candidates
+        .values()
+        .map(|c| c.repo_root.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|root| Some((root.to_string(), RepoGit::load(root)?)))
+        .collect();
     let api_prs = github_api_prs(conn)?;
     let records = delivery::prs(conn)?;
     let mut record_by_sha: HashMap<(&str, &str), &delivery::PullRequest> = HashMap::new();
@@ -245,10 +256,13 @@ pub fn refresh(conn: &Connection) -> Result<usize> {
                 .filter(|matches| matches.len() == 1)
                 .map(|matches| matches[0])
         };
-        let (pr_state, pr, landing) = if let Some(ApiLookup::Pr(link)) = api {
+        let (pr_state, pr, landing) = if let Some(ApiLookup::Pr(link, merge_commit)) = api {
+            // A local merge-subject record names the merge commit; otherwise GitHub's
+            // merge_commit_sha does (squash and rebase merges have no merge subject).
             let landing = record_by_number
                 .get(&(c.repo_key.as_str(), link.number))
-                .and_then(|r| r.merge_sha.clone());
+                .and_then(|r| r.merge_sha.clone())
+                .or_else(|| merge_commit.clone());
             (link.state.clone(), Some(link.clone()), landing)
         } else if let Some(record) = record_by_sha.get(&key) {
             (
@@ -268,14 +282,18 @@ pub fn refresh(conn: &Connection) -> Result<usize> {
         } else {
             ("unknown".to_string(), None, None)
         };
-        // A commit that is on the mainline as-is carries itself; otherwise its PR's merge commit.
-        let on_mainline_as_is = c.landed && c.landed_at.is_some() && c.landed_at == c.committed_at;
-        let landing_sha = if on_mainline_as_is {
-            Some(sha.clone())
-        } else if c.landed || pr_state == "merged" {
-            landing.or_else(|| c.landed.then(|| sha.clone()))
-        } else {
+        // The landing commit must be in mainline history. The goal commit itself qualifies only
+        // when it is; otherwise its PR's merge commit, when that is. A commit that only looks
+        // landed (its lines reached main through another commit) or sits on rewritten history
+        // gets none, so no backup tag or side branch can claim to have released it.
+        let mainline = repos.get(&c.repo_root).filter(|g| g.has_mainline);
+        let landing_sha = if !(c.landed || pr_state == "merged") {
             None
+        } else if mainline.is_some_and(|g| g.mainline.contains(sha)) {
+            Some(sha.clone())
+        } else {
+            // Without a readable mainline, trust a PR merge commit but never the bare commit.
+            landing.filter(|l| mainline.is_none_or(|g| g.mainline.contains(l)))
         };
         rows.push(CommitDelivery {
             repo_key: c.repo_key.clone(),
@@ -290,7 +308,7 @@ pub fn refresh(conn: &Connection) -> Result<usize> {
         });
     }
 
-    attach_releases(conn, &candidates, &mut rows)?;
+    attach_releases(conn, &candidates, &repos, &mut rows)?;
     attach_deployments(conn, &candidates, &mut rows)?;
 
     conn.execute_batch("SAVEPOINT goal_delivery")?;
@@ -408,13 +426,14 @@ fn load_candidates(
 
 enum ApiLookup {
     NoPr,
-    Pr(PrLink),
+    /// The PR and the commit it put on its base branch, when GitHub reported one.
+    Pr(PrLink, Option<String>),
 }
 
 fn github_api_prs(conn: &Connection) -> Result<HashMap<(String, String), ApiLookup>> {
     let mut q = conn.prepare(
         "SELECT lu.repo_key, lu.commit_sha, lu.status, pr.pr_number, pr.state, pr.draft_flag,
-                pr.html_url, pr.created_at, pr.merged_at, pr.closed_at
+                pr.html_url, pr.created_at, pr.merged_at, pr.closed_at, pr.merge_commit_sha
          FROM fact_github_commit_pr_lookup lu
          LEFT JOIN fact_github_pull_request pr
            ON pr.repo_key = lu.repo_key AND pr.pr_number = lu.owning_pr_number
@@ -435,15 +454,21 @@ fn github_api_prs(conn: &Connection) -> Result<HashMap<(String, String), ApiLook
                 } else {
                     "closed"
                 };
-                Some(ApiLookup::Pr(PrLink {
-                    number,
-                    state: state.into(),
-                    url: r.get(6)?,
-                    opened_at: r.get(7)?,
-                    merged_at,
-                    closed_at: r.get(9)?,
-                    source: "github_api".into(),
-                }))
+                let merge_commit = r
+                    .get::<_, Option<String>>(10)?
+                    .filter(|sha| !sha.is_empty() && merged_at.is_some());
+                Some(ApiLookup::Pr(
+                    PrLink {
+                        number,
+                        state: state.into(),
+                        url: r.get(6)?,
+                        opened_at: r.get(7)?,
+                        merged_at,
+                        closed_at: r.get(9)?,
+                        source: "github_api".into(),
+                    },
+                    merge_commit,
+                ))
             }
             ("no_pr", _) => Some(ApiLookup::NoPr),
             _ => None,
@@ -500,13 +525,112 @@ struct Tag {
     at_text: String,
 }
 
-/// Tags in creation order. Lightweight tags take their commit's date.
-fn tags(repo_root: &str) -> Vec<Tag> {
+/// What one clone's history says about releases, read once per refresh.
+struct RepoGit {
+    /// Every commit reachable from the mainline. Empty when no mainline ref resolves.
+    mainline: HashSet<String>,
+    has_mainline: bool,
+    /// Tags reachable from the mainline, in creation order. Tags on rewritten or side
+    /// history (backups, experiments) are left out.
+    tags: Vec<Tag>,
+    /// Repositories that release by merging `staging` into `main`: the branch name and, for
+    /// each commit on it, when it reached `main` (its first-parent commit's committer date).
+    main_merge: Option<(String, HashMap<String, String>)>,
+}
+
+impl RepoGit {
+    fn load(root: &str) -> Option<Self> {
+        if !crate::path_utils::on_disk(std::path::Path::new(root)).exists() {
+            return None;
+        }
+        git(root, &["rev-parse", "--git-dir"])?;
+        let mainline_ref = crate::analytics::resolve_mainline_ref(root).ok().flatten();
+        let mainline: HashSet<String> = mainline_ref
+            .as_deref()
+            .and_then(|r| git(root, &["rev-list", r]))
+            .map(|out| out.lines().map(str::to_string).collect())
+            .unwrap_or_default();
+        let tags = mainline_ref
+            .as_deref()
+            .map(|r| tags(root, r))
+            .unwrap_or_default();
+        Some(Self {
+            has_mainline: !mainline.is_empty(),
+            mainline,
+            tags,
+            main_merge: staging_flow(root),
+        })
+    }
+}
+
+fn ref_exists(root: &str, name: &str) -> bool {
+    git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{name}^{{commit}}"),
+        ],
+    )
+    .is_some()
+}
+
+/// For a repository with both a `staging` and a `main` (or `master`) branch, each commit on
+/// main with the time it reached main. `None` for any other branch layout.
+fn staging_flow(root: &str) -> Option<(String, HashMap<String, String>)> {
+    let main = staging_main_refs(root)?;
+    let mut parents: HashMap<String, Vec<String>> = HashMap::new();
+    for line in git(root, &["rev-list", "--parents", main])?.lines() {
+        let mut it = line.split(' ').map(str::to_string);
+        if let Some(sha) = it.next() {
+            parents.insert(sha, it.collect());
+        }
+    }
+    let first_parent = git(root, &["log", "--first-parent", "--format=%H%x00%cI", main])?;
+    let mut reached: HashMap<String, String> = HashMap::new();
+    // Oldest first: each first-parent commit claims the commits it brought into main.
+    for line in first_parent.lines().rev() {
+        let Some((sha, at)) = line.split_once('\0') else {
+            continue;
+        };
+        let mut stack = vec![sha.to_string()];
+        while let Some(x) = stack.pop() {
+            if reached.contains_key(&x) {
+                continue;
+            }
+            if let Some(ps) = parents.get(&x) {
+                stack.extend(ps.iter().cloned());
+            }
+            reached.insert(x, at.to_string());
+        }
+    }
+    Some((main.rsplit('/').next().unwrap_or(main).to_string(), reached))
+}
+
+/// The `main` (or `master`) ref of a repository that also has a `staging` branch.
+fn staging_main_refs(root: &str) -> Option<&'static str> {
+    ["refs/remotes/origin/staging", "refs/heads/staging"]
+        .iter()
+        .find(|r| ref_exists(root, r))?;
+    [
+        "refs/remotes/origin/main",
+        "refs/heads/main",
+        "refs/remotes/origin/master",
+        "refs/heads/master",
+    ]
+    .into_iter()
+    .find(|r| ref_exists(root, r))
+}
+
+/// Tags reachable from `mainline`, in creation order. Lightweight tags take their commit's date.
+fn tags(repo_root: &str, mainline: &str) -> Vec<Tag> {
     let Some(out) = git(
         repo_root,
         &[
             "for-each-ref",
             "--sort=creatordate",
+            &format!("--merged={mainline}"),
             "--format=%(refname:short)%00%(creatordate:iso-strict)",
             "refs/tags",
         ],
@@ -530,10 +654,10 @@ fn tags(repo_root: &str) -> Vec<Tag> {
 /// `git rev-list` per tag created after the oldest commit, not one per commit.
 fn first_tags(
     repo_root: &str,
+    tags: &[Tag],
     targets: &HashSet<String>,
     since: Option<i64>,
 ) -> HashMap<String, usize> {
-    let tags = tags(repo_root);
     let mut found = HashMap::new();
     let mut seen: Vec<&str> = Vec::new();
     for (index, tag) in tags.iter().enumerate() {
@@ -559,9 +683,13 @@ fn first_tags(
     found
 }
 
+/// Releases come from tags on the mainline (named a `github_release` when GitHub published
+/// one for the tag). A repository without such a tag that ships by merging `staging` into
+/// `main` counts reaching `main` as the release (`main_merge`).
 fn attach_releases(
     conn: &Connection,
     candidates: &BTreeMap<String, Candidate>,
+    repos: &HashMap<String, RepoGit>,
     rows: &mut [CommitDelivery],
 ) -> Result<()> {
     let mut github: HashMap<(String, String), (Option<String>, Option<String>)> = HashMap::new();
@@ -583,34 +711,30 @@ fn attach_releases(
         github.insert(k, v);
     }
     // Group landing commits by the clone used to read them.
-    let mut by_root: BTreeMap<&str, (HashSet<String>, Option<i64>)> = BTreeMap::new();
+    let mut by_root: BTreeMap<&str, (String, HashSet<String>, Option<i64>)> = BTreeMap::new();
     for row in rows.iter() {
         let Some(landing) = &row.landing_sha else {
             continue;
         };
         let c = &candidates[&row.commit_sha];
-        let entry = by_root.entry(c.repo_root.as_str()).or_default();
-        entry.0.insert(landing.clone());
+        let entry = by_root
+            .entry(c.repo_root.as_str())
+            .or_insert_with(|| (row.repo_key.clone(), HashSet::new(), None));
+        entry.1.insert(landing.clone());
         let at = c.committed_at.as_deref().and_then(parse_ts);
-        entry.1 = match (entry.1, at) {
+        entry.2 = match (entry.2, at) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
     }
     let mut first: HashMap<(String, String), ReleaseLink> = HashMap::new();
-    for (root, (targets, since)) in by_root {
-        let tags = tags(root);
-        if tags.is_empty() {
+    for (root, (repo_key, targets, since)) in by_root {
+        let Some(repo) = repos.get(root) else {
             continue;
-        }
-        for (sha, index) in first_tags(root, &targets, since) {
-            let tag = &tags[index];
-            let repo_key = rows
-                .iter()
-                .find(|r| r.landing_sha.as_deref() == Some(sha.as_str()))
-                .map(|r| r.repo_key.clone())
-                .unwrap_or_default();
-            let link = match github.get(&(repo_key, tag.name.clone())) {
+        };
+        for (sha, index) in first_tags(root, &repo.tags, &targets, since) {
+            let tag = &repo.tags[index];
+            let link = match github.get(&(repo_key.clone(), tag.name.clone())) {
                 Some((published, url)) => ReleaseLink {
                     tag: tag.name.clone(),
                     kind: "github_release".into(),
@@ -625,6 +749,23 @@ fn attach_releases(
                 },
             };
             first.insert((root.to_string(), sha), link);
+        }
+        if repo.tags.is_empty()
+            && let Some((branch, reached)) = &repo.main_merge
+        {
+            for sha in &targets {
+                if let Some(at) = reached.get(sha) {
+                    first.insert(
+                        (root.to_string(), sha.clone()),
+                        ReleaseLink {
+                            tag: branch.clone(),
+                            kind: "main_merge".into(),
+                            at: Some(at.clone()),
+                            url: None,
+                        },
+                    );
+                }
+            }
         }
     }
     for row in rows.iter_mut() {
@@ -913,7 +1054,19 @@ pub fn coverage(conn: &Connection) -> Result<Vec<RepoCoverage>> {
         .collect::<rusqlite::Result<_>>()?;
     for (repo, root) in roots {
         if let Some(c) = repos.get_mut(&repo) {
-            c.tags_seen = !tags(&root).is_empty();
+            let on_disk = crate::path_utils::on_disk(std::path::Path::new(&root)).exists();
+            let mainline = on_disk
+                .then(|| crate::analytics::resolve_mainline_ref(&root).ok().flatten())
+                .flatten();
+            c.tags_seen = mainline.is_some_and(|m| !tags(&root, &m).is_empty());
+            c.release_flow = if c.tags_seen {
+                "tags"
+            } else if on_disk && staging_main_refs(&root).is_some() {
+                "main_merge"
+            } else {
+                "none"
+            }
+            .into();
             c.github_releases = conn.query_row(
                 "SELECT COUNT(*) FROM release_record WHERE repo_key=?1 AND source='github_api'",
                 [&repo],
@@ -961,7 +1114,7 @@ pub fn render_coverage(rows: &[RepoCoverage]) -> String {
     }
     let untagged: Vec<String> = rows
         .iter()
-        .filter(|r| r.goals > 0 && !r.tags_seen)
+        .filter(|r| r.goals > 0 && r.release_flow == "none")
         .map(|r| short_repo(&r.repo_key))
         .collect();
     let unsynced: Vec<String> = rows
@@ -978,7 +1131,7 @@ pub fn render_coverage(rows: &[RepoCoverage]) -> String {
     }
     if !untagged.is_empty() {
         out.push_str(&format!(
-            "  No tags in the local clone, so no releases ({}): {}\n",
+            "  No tags on the mainline and no staging branch in the local clone, so no releases ({}): {}\n",
             untagged.len(),
             untagged.join(", ")
         ));
@@ -1249,6 +1402,110 @@ mod tests {
             (1, 1, 1, 0)
         );
         assert!(!c.tags_seen);
+        Ok(())
+    }
+
+    fn root_of(repo: &Path) -> String {
+        crate::change_intel::commit_assoc::git_scan::validate_git_repo(repo.to_str().unwrap())
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn rebase_merge_lands_through_the_api_merge_commit_and_off_mainline_commits_get_no_release()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = dir.path();
+        run(repo, &["init", "-q", "-b", "main"]);
+        commit(repo, "a", "start");
+        run(repo, &["checkout", "-q", "-b", "feature"]);
+        let original = commit(repo, "b", "add b");
+        // GitHub's rebase merge writes a new commit on main for the branch commit.
+        run(repo, &["checkout", "-q", "main"]);
+        commit(repo, "z", "main moves on");
+        run(repo, &["cherry-pick", &original]);
+        let rebased = run(repo, &["rev-parse", "HEAD"]);
+        run(repo, &["tag", "v1.0.0"]);
+        // A backup tag on rewritten history that never reached main.
+        run(repo, &["checkout", "-q", "-b", "rewrite", "HEAD~1"]);
+        let stray = commit(repo, "c", "rewritten history");
+        run(repo, &["tag", "backup-before-rewrite"]);
+        run(repo, &["checkout", "-q", "main"]);
+        let root = root_of(repo);
+
+        let conn = Connection::open_in_memory()?;
+        crate::db::init_app_schema(&conn)?;
+        credit(&conn, "rebased", &root, &original, true, 1);
+        // Content matching can mark a commit landed that is not in mainline history.
+        credit(&conn, "stray", &root, &stray, true, 2);
+        conn.execute(
+            "INSERT INTO fact_github_pull_request (repo_key, pr_number, state, draft_flag, merged_at, merge_commit_sha)
+             VALUES ('git:github.com/org/app', 3, 'closed', 0, '2020-01-03T00:00:00Z', ?1)",
+            [&rebased],
+        )?;
+        conn.execute(
+            "INSERT INTO fact_github_commit_pr_lookup (repo_key, commit_sha, status, owning_pr_number, last_checked_at)
+             VALUES ('git:github.com/org/app', ?1, 'resolved', 3, '2020-01-05T00:00:00Z')",
+            [&original],
+        )?;
+        conn.execute(
+            "UPDATE event_commit_outcome SET mainline_reached_at = '2020-01-03T00:00:00.000Z' WHERE commit_sha = ?1",
+            [&original],
+        )?;
+
+        refresh(&conn)?;
+        let goals = for_goals(&conn)?;
+        let rebased_goal = &goals["rebased"].commits[0];
+        assert_eq!(rebased_goal.pr_state, "merged");
+        assert_eq!(rebased_goal.landing_sha.as_deref(), Some(rebased.as_str()));
+        assert_eq!(
+            rebased_goal.release.as_ref().map(|r| r.tag.as_str()),
+            Some("v1.0.0")
+        );
+
+        let stray_goal = &goals["stray"].commits[0];
+        assert_eq!(stray_goal.landing_sha, None);
+        assert_eq!(stray_goal.release, None);
+        Ok(())
+    }
+
+    #[test]
+    fn staging_repo_without_tags_releases_when_staging_reaches_main() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = dir.path();
+        run(repo, &["init", "-q", "-b", "main"]);
+        commit(repo, "a", "start");
+        run(repo, &["checkout", "-q", "-b", "staging"]);
+        let shipped = commit(repo, "b", "shipped change");
+        run(repo, &["checkout", "-q", "main"]);
+        run(
+            repo,
+            &["merge", "-q", "--no-ff", "-m", "release staging", "staging"],
+        );
+        let release_at = run(repo, &["log", "-1", "--format=%cI"]);
+        run(repo, &["checkout", "-q", "staging"]);
+        let waiting = commit(repo, "c", "only on staging");
+        run(repo, &["checkout", "-q", "main"]);
+        let root = root_of(repo);
+
+        let conn = Connection::open_in_memory()?;
+        crate::db::init_app_schema(&conn)?;
+        credit(&conn, "shipped", &root, &shipped, true, 1);
+        credit(&conn, "waiting", &root, &waiting, false, 2);
+
+        refresh(&conn)?;
+        let goals = for_goals(&conn)?;
+        let release = goals["shipped"].first_release.as_ref().expect("released");
+        assert_eq!(release.kind, "main_merge");
+        assert_eq!(release.tag, "main");
+        assert_eq!(release.at.as_deref(), Some(release_at.as_str()));
+        assert!(goals["waiting"].first_release.is_none());
+
+        let c = &coverage(&conn)?[0];
+        assert!(!c.tags_seen);
+        assert_eq!(c.release_flow, "main_merge");
+        assert_eq!(c.released, 1);
+        assert!(!render_coverage(&coverage(&conn)?).contains("so no releases"));
         Ok(())
     }
 
