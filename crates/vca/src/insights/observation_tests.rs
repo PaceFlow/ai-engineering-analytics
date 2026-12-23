@@ -1256,16 +1256,17 @@ fn checker_outcome(c: &Connection, id: &str, label: &str) -> Result<()> {
 
 fn landed_commit(
     landed: &str,
-    reverted: bool,
-    bug_fix: Option<&str>,
+    reverted: Option<&str>,
+    bug_fix: Option<(&str, &str)>,
 ) -> super::lifecycle::CommitFacts {
     let ts = |s: &str| super::structure::parse_ts(s);
     super::lifecycle::CommitFacts {
         repo_root: "/project".into(),
         committed_at: ts(landed),
         landed_at: ts(landed),
-        reverted,
-        first_bug_fix_at: bug_fix.and_then(ts),
+        reverted: reverted.is_some(),
+        reverted_at: reverted.and_then(ts),
+        first_bug_fix: bug_fix.map(|(sha, at)| (sha.to_string(), ts(at))),
         ai_lines_landed: 10,
         ..Default::default()
     }
@@ -1310,6 +1311,19 @@ fn goal_for<'a>(items: &'a [work::WorkItem], session: &str) -> &'a work::WorkIte
         .unwrap()
 }
 
+/// Gives the goal holding `session` these commits, as `vca work` would.
+fn give_commits(items: &mut [work::WorkItem], session: &str, shas: &[&str]) {
+    let w = items
+        .iter_mut()
+        .find(|w| w.members.iter().any(|m| m.task.session_id == session))
+        .unwrap();
+    w.code.shas = shas.iter().map(|s| s.to_string()).collect();
+}
+
+fn at_ms(s: &str) -> i64 {
+    super::structure::parse_ts(s).unwrap()
+}
+
 #[test]
 fn checker_outcomes_set_goal_state_but_heuristics_do_not() -> Result<()> {
     let (c, items) = lifecycle_fixture()?;
@@ -1343,36 +1357,33 @@ fn checker_outcomes_set_goal_state_but_heuristics_do_not() -> Result<()> {
 #[test]
 fn lifecycle_records_judge_survival_per_goal() -> Result<()> {
     use super::lifecycle::{Facts, Options, build, summarize};
-    let (_c, items) = lifecycle_fixture()?;
-    let member = |s: &str| goal_for(&items, s).members[0].id.clone();
-    let mut facts = Facts::default();
+    let (_c, mut items) = lifecycle_fixture()?;
     for (session, sha) in [
         ("survives", "a1"),
         ("reverted", "b1"),
         ("partial", "c1"),
         ("abandoned", "d1"),
     ] {
-        facts
-            .member_commits
-            .insert(member(session), vec![sha.to_string()]);
+        give_commits(&mut items, session, &[sha]);
     }
+    let mut facts = Facts::default();
     facts.commits.insert(
         "a1".into(),
-        landed_commit("2026-10-01T11:00:00Z", false, None),
+        landed_commit("2026-10-01T11:00:00Z", None, None),
     );
     facts.commits.insert(
         "b1".into(),
-        landed_commit("2026-10-02T11:00:00Z", true, None),
+        landed_commit("2026-10-02T11:00:00Z", Some("2026-10-05T00:00:00Z"), None),
     );
     facts.commits.insert(
         "c1".into(),
-        landed_commit("2026-10-03T11:00:00Z", false, None),
+        landed_commit("2026-10-03T11:00:00Z", None, None),
     );
-    let mut unlanded = landed_commit("2026-10-04T11:00:00Z", false, None);
+    let mut unlanded = landed_commit("2026-10-04T11:00:00Z", None, None);
     unlanded.landed_at = None;
     facts.commits.insert("d1".into(), unlanded);
     let opts = Options {
-        now_ms: super::structure::parse_ts("2026-12-01T00:00:00Z").unwrap(),
+        now_ms: at_ms("2026-12-01T00:00:00Z"),
         git_tags: false,
     };
     let rows: Vec<_> = items.iter().map(|w| build(w, &facts, &opts)).collect();
@@ -1386,6 +1397,10 @@ fn lifecycle_records_judge_survival_per_goal() -> Result<()> {
     assert_eq!(done.outcome_source, "jev");
     assert_eq!((done.commits, done.landed_commits), (1, 1));
     assert_eq!(done.survived, Some(true));
+    assert_eq!(
+        (done.survived_7d, done.survived_30d),
+        (Some(true), Some(true))
+    );
     assert_eq!(done.survival_reason, "survived 30 days");
     assert_eq!(done.tools, vec!["codex".to_string()]);
     assert_eq!(done.primary_model.as_deref(), Some("gpt-5"));
@@ -1396,8 +1411,9 @@ fn lifecycle_records_judge_survival_per_goal() -> Result<()> {
     assert!(reverted.survival.reverted);
     assert_eq!(
         (reverted.survived, reverted.survival_reason.as_str()),
-        (Some(false), "reverted")
+        (Some(false), "reverted within 30 days")
     );
+    assert_eq!(reverted.survived_7d, Some(false));
 
     let partial = row("partial");
     assert_eq!(partial.outcome, "partial");
@@ -1436,35 +1452,83 @@ fn lifecycle_records_judge_survival_per_goal() -> Result<()> {
 }
 
 #[test]
-fn bug_fix_within_thirty_days_of_landing_means_not_survived() -> Result<()> {
+fn bug_fix_from_outside_within_thirty_days_of_landing_means_not_survived() -> Result<()> {
     use super::lifecycle::{Facts, Options, build};
-    let (_c, items) = lifecycle_fixture()?;
+    let (_c, mut items) = lifecycle_fixture()?;
+    give_commits(&mut items, "survives", &["a1"]);
     let w = goal_for(&items, "survives");
     let mut facts = Facts::default();
-    facts
-        .member_commits
-        .insert(w.members[0].id.clone(), vec!["a1".into()]);
     facts.commits.insert(
         "a1".into(),
-        landed_commit("2026-10-01T11:00:00Z", false, Some("2026-10-20T00:00:00Z")),
+        landed_commit(
+            "2026-10-01T11:00:00Z",
+            None,
+            Some(("other", "2026-10-20T00:00:00Z")),
+        ),
     );
     let opts = Options {
-        now_ms: super::structure::parse_ts("2026-12-01T00:00:00Z").unwrap(),
+        now_ms: at_ms("2026-12-01T00:00:00Z"),
         git_tags: false,
     };
     let r = build(w, &facts, &opts);
     assert_eq!((r.survival.bug_fix_7d, r.survival.bug_fix_30d), (0, 1));
-    assert_eq!(r.survived, Some(false));
+    assert_eq!((r.survived_7d, r.survived_30d), (Some(true), Some(false)));
     assert_eq!(r.survival_reason, "bug-fix follow-up within 30 days");
-    // Ten days after landing is too early to have survived 30 days, but late enough to count.
-    facts.commits.get_mut("a1").unwrap().first_bug_fix_at = None;
+    // Ten days after landing the 30-day window is still open; the 7-day verdict stands in.
+    facts.commits.get_mut("a1").unwrap().first_bug_fix = None;
     let young = Options {
-        now_ms: super::structure::parse_ts("2026-10-11T11:00:00Z").unwrap(),
+        now_ms: at_ms("2026-10-11T11:00:00Z"),
         git_tags: false,
     };
+    let r = build(w, &facts, &young);
+    assert_eq!((r.survived_7d, r.survived_30d), (Some(true), None));
+    assert_eq!(r.survival_reason, "survived 10 days so far");
+    Ok(())
+}
+
+#[test]
+fn own_fixups_pre_landing_fixes_and_late_reverts_do_not_fail_survival() -> Result<()> {
+    use super::lifecycle::{Facts, Options, build};
+    let (_c, mut items) = lifecycle_fixture()?;
+    // a1 is fixed by a2, a commit of the same goal; b1 was fixed before it landed;
+    // c1 was reverted three months after landing.
+    give_commits(&mut items, "survives", &["a1", "a2", "b1", "c1"]);
+    let w = goal_for(&items, "survives");
+    let mut facts = Facts::default();
+    facts.commits.insert(
+        "a1".into(),
+        landed_commit(
+            "2026-10-01T11:00:00Z",
+            None,
+            Some(("a2", "2026-10-03T00:00:00Z")),
+        ),
+    );
+    facts.commits.insert(
+        "a2".into(),
+        landed_commit("2026-10-03T00:00:00Z", None, None),
+    );
+    let mut b1 = landed_commit(
+        "2026-10-05T00:00:00Z",
+        None,
+        Some(("outside", "2026-10-02T00:00:00Z")),
+    );
+    b1.committed_at = Some(at_ms("2026-10-01T12:00:00Z"));
+    facts.commits.insert("b1".into(), b1);
+    facts.commits.insert(
+        "c1".into(),
+        landed_commit("2026-10-01T11:00:00Z", Some("2027-01-05T00:00:00Z"), None),
+    );
+    let opts = Options {
+        now_ms: at_ms("2027-02-01T00:00:00Z"),
+        git_tags: false,
+    };
+    let r = build(w, &facts, &opts);
+    assert_eq!((r.survival.bug_fix_7d, r.survival.bug_fix_30d), (0, 0));
+    assert!(r.survival.reverted);
+    assert_eq!((r.survival.reverted_7d, r.survival.reverted_30d), (0, 0));
     assert_eq!(
-        build(w, &facts, &young).survival_reason,
-        "survived 10 days so far"
+        (r.survived, r.survival_reason.as_str()),
+        (Some(true), "survived 30 days")
     );
     Ok(())
 }

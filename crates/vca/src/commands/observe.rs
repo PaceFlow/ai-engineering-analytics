@@ -94,7 +94,7 @@ impl TrendsArgs {
         })
     }
 }
-const LIFECYCLE_AFTER_HELP: &str = "Examples:\n  vca work lifecycle                  # outcomes, survival, cost per surviving goal, coverage\n  vca work lifecycle --list --all-projects\n  vca work lifecycle --outcome done_verified --json\n\nOutcome: a supported completion first, then the latest task's outcome label from the goal checker\n(`jev`), your override, or the local heuristic; the source is shown.\nSurvived: done, its code landed, and within 30 days of landing it was not reverted, drew no bug-fix\ncommit, no later AI defect correction, and most AI lines were not removed. Landings under 7 days\nold are undecided. Cost per surviving goal = all spend in the group / goals that survived.";
+const LIFECYCLE_AFTER_HELP: &str = "Examples:\n  vca work lifecycle                  # outcomes, survival, cost per surviving goal, coverage\n  vca work lifecycle --list --all-projects\n  vca work lifecycle --outcome done_verified --json\n\nOutcome: a supported completion first, then the latest task's outcome label from the goal checker\n(`jev`), your override, or the local heuristic; the source is shown.\nSurvived (7 and 30 days): done, its code landed, and in that window after landing it was not\nreverted, drew no bug-fix commit from outside the goal, no later AI defect correction, and (30 days\nonly) most AI lines were not removed. Fixes and changes before landing, and the goal's own fixups,\ndo not count. Until 30 days have passed the summary flag uses the 7-day verdict; landings under\n7 days old are undecided.\nCost per surviving goal = all spend in the group / goals that survived. \"By tool\" and \"by model\"\nput each goal's whole cost under its primary tool and model (the one with the most cost, or tokens\nwhen unpriced); a goal that used several models is not split.";
 #[derive(Debug, Clone, Args)]
 pub struct WorkArgs {
     #[command(flatten)]
@@ -520,7 +520,7 @@ pub fn lifecycle_text(s: &lifecycle::Summary, rows: Option<&[lifecycle::GoalLife
     let r = &s.reconcile;
     let _ = writeln!(
         out,
-        "\nReconcile: {} tasks · vca tasks cost {} · goal cost {} · commits {}/{} landed {}/{} reverted {}/{} (lifecycle/vca work) · {} later AI rework tasks (vca rework)",
+        "\nReconcile: {} tasks · vca tasks cost {} · goal cost {} · commits {}/{} landed {}/{} reverted {}/{} (lifecycle/vca work) · {} later AI tasks in other goals changed these goals' lines within 30 days of landing (vca rework)",
         r.tasks,
         usd(r.task_cost_usd),
         usd(r.goal_cost_usd),
@@ -530,7 +530,7 @@ pub fn lifecycle_text(s: &lifecycle::Summary, rows: Option<&[lifecycle::GoalLife
         r.work_landed_commits,
         r.reverted_commits,
         r.work_reverted_commits,
-        r.ai_rework_relations
+        r.ai_rework_after_landing_30d
     );
     if s.goals > 0 && !c.outcome_by_source.contains_key("jev") {
         let _ = writeln!(

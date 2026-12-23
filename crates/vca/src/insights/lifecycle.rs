@@ -8,7 +8,6 @@
 //! when the repository is still on disk, local git tags.
 use super::structure::parse_ts;
 use super::work::WorkItem;
-use crate::explore::{Filters, rework::RelationRow};
 use anyhow::Result;
 use rusqlite::Connection;
 use serde::Serialize;
@@ -17,8 +16,6 @@ use std::collections::{BTreeMap, BTreeSet};
 const DAY_MS: i64 = 86_400_000;
 /// Survival is judged over this many days after the code landed.
 pub const SURVIVAL_DAYS: i64 = 30;
-/// Younger landings are too recent to call either way.
-pub const MIN_SURVIVAL_DAYS: i64 = 7;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct GoalLifecycle {
@@ -58,9 +55,14 @@ pub struct GoalLifecycle {
     pub pr_lookups: usize,
     pub released: Option<Release>,
     pub survival: Survival,
+    /// The 30-day verdict once 30 days have passed, until then the 7-day one.
     /// `None` when it cannot be judged yet (no code, too recent, outcome unknown).
     pub survived: Option<bool>,
     pub survival_reason: String,
+    /// Survived the first 7 days after landing; `None` until 7 days have passed.
+    pub survived_7d: Option<bool>,
+    /// Survived the first 30 days after landing; `None` until 30 days have passed.
+    pub survived_30d: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -82,13 +84,19 @@ pub struct Release {
 pub struct Survival {
     /// Whole days from landing to now.
     pub days_since_landed: Option<i64>,
+    /// Ever reverted (the `vca quality` flag), and reverted within 7 and 30 days of landing.
     pub reverted: bool,
-    /// Later AI tasks in other goals that changed this goal's AI-written lines.
+    pub reverted_7d: usize,
+    pub reverted_30d: usize,
+    /// Later AI tasks in other goals that changed this goal's AI-written lines
+    /// after it landed.
     pub ai_rework_7d: usize,
     pub ai_rework_30d: usize,
     /// Of those, the ones labeled a defect correction.
+    pub defect_rework_7d: usize,
     pub defect_rework_30d: usize,
-    /// Later fix-like commits that touched this goal's lines (`vca quality` bug signal).
+    /// Fix-like commits from outside this goal that touched its lines after
+    /// they landed (`vca quality` bug signal).
     pub bug_fix_7d: usize,
     pub bug_fix_30d: usize,
     /// AI-added lines that reached the mainline, and how many of them any
@@ -105,7 +113,10 @@ pub struct CommitFacts {
     pub committed_at: Option<i64>,
     pub landed_at: Option<i64>,
     pub reverted: bool,
-    pub first_bug_fix_at: Option<i64>,
+    /// When the revert was committed; `None` for data ingested before it was recorded.
+    pub reverted_at: Option<i64>,
+    /// The first later fix-like commit touching this commit's lines, and when.
+    pub first_bug_fix: Option<(String, Option<i64>)>,
     pub ai_lines_landed: i64,
     pub ai_lines_removed: i64,
     pub churn_window_days: Option<i64>,
@@ -117,10 +128,7 @@ pub struct CommitFacts {
 /// Everything the records are built from, loaded once.
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
-    /// Goal member identity → commit SHAs it produced.
-    pub member_commits: BTreeMap<String, Vec<String>>,
     pub commits: BTreeMap<String, CommitFacts>,
-    pub rework: Vec<RelationRow>,
 }
 
 pub struct Options {
@@ -131,18 +139,20 @@ pub struct Options {
 
 pub fn load_facts(conn: &Connection, git_tags: bool) -> Result<Facts> {
     let mut facts = Facts::default();
-    for (member, sha) in super::delivery::commit_members(conn)? {
-        facts.member_commits.entry(member).or_default().push(sha);
-    }
     let mut q = conn.prepare(
         "SELECT o.commit_sha, MIN(o.repo_root), MIN(o.commit_time),
                 MIN(CASE WHEN o.merged_to_mainline_flag = 1 THEN COALESCE(o.mainline_reached_at, o.commit_time) END),
                 MAX(o.reverted_later_flag),
-                (SELECT MIN(b.first_bug_signal_commit_time) FROM event_commit_bug_signal b
-                  WHERE b.commit_sha = o.commit_sha AND b.bug_after_merge_flag = 1),
+                (SELECT b.first_bug_signal_commit_sha FROM event_commit_bug_signal b
+                  WHERE b.commit_sha = o.commit_sha AND b.bug_after_merge_flag = 1
+                  ORDER BY b.first_bug_signal_commit_time LIMIT 1),
+                (SELECT b.first_bug_signal_commit_time FROM event_commit_bug_signal b
+                  WHERE b.commit_sha = o.commit_sha AND b.bug_after_merge_flag = 1
+                  ORDER BY b.first_bug_signal_commit_time LIMIT 1),
                 (SELECT MAX(c.ai_added_lines_reaching_mainline) FROM event_commit_churn c WHERE c.commit_sha = o.commit_sha),
                 (SELECT MAX(c.ai_added_lines_removed_within_window) FROM event_commit_churn c WHERE c.commit_sha = o.commit_sha),
-                (SELECT MAX(c.churn_window_days) FROM event_commit_churn c WHERE c.commit_sha = o.commit_sha)
+                (SELECT MAX(c.churn_window_days) FROM event_commit_churn c WHERE c.commit_sha = o.commit_sha),
+                MIN(o.reverted_at)
          FROM event_commit_outcome o GROUP BY o.commit_sha",
     )?;
     let rows = q.query_map([], |r| {
@@ -154,10 +164,14 @@ pub fn load_facts(conn: &Connection, git_tags: bool) -> Result<Facts> {
                 committed_at: ts(r.get(2)?),
                 landed_at: ts(r.get(3)?),
                 reverted: r.get::<_, i64>(4)? != 0,
-                first_bug_fix_at: ts(r.get(5)?),
-                ai_lines_landed: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
-                ai_lines_removed: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
-                churn_window_days: r.get(8)?,
+                first_bug_fix: {
+                    let at = ts(r.get(6)?);
+                    r.get::<_, Option<String>>(5)?.map(|sha| (sha, at))
+                },
+                ai_lines_landed: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
+                ai_lines_removed: r.get::<_, Option<i64>>(8)?.unwrap_or(0),
+                churn_window_days: r.get(9)?,
+                reverted_at: ts(r.get(10)?),
                 ..CommitFacts::default()
             },
         ))
@@ -199,10 +213,6 @@ pub fn load_facts(conn: &Connection, git_tags: bool) -> Result<Facts> {
             });
         }
     }
-    facts.rework = crate::explore::rework::relations(conn, &Filters::default())?
-        .into_iter()
-        .filter(|r| r.relation_kind == "touches_earlier_ai_lines")
-        .collect();
     if git_tags {
         read_tags(&mut facts);
     }
@@ -351,23 +361,8 @@ fn primary<'a>(rows: impl Iterator<Item = (&'a str, f64, i64)>) -> Option<String
 
 pub fn build(w: &WorkItem, facts: &Facts, opts: &Options) -> GoalLifecycle {
     let (outcome, outcome_label, outcome_source) = outcome(w);
-    let member_ids: BTreeSet<&str> = w.members.iter().map(|m| m.id.as_str()).collect();
-    let task_keys: BTreeSet<(&str, &str, i64)> = w
-        .members
-        .iter()
-        .map(|m| {
-            (
-                m.task.provider.as_str(),
-                m.task.session_id.as_str(),
-                m.task.task_index,
-            )
-        })
-        .collect();
-    let shas: BTreeSet<&String> = member_ids
-        .iter()
-        .filter_map(|id| facts.member_commits.get(*id))
-        .flatten()
-        .collect();
+    // The same commits `vca work` counts for this goal.
+    let shas: BTreeSet<&String> = w.code.shas.iter().collect();
     let commits: Vec<&CommitFacts> = shas.iter().filter_map(|s| facts.commits.get(*s)).collect();
 
     let tools: BTreeSet<String> = w.members.iter().map(|m| m.task.provider.clone()).collect();
@@ -459,11 +454,12 @@ pub fn build(w: &WorkItem, facts: &Facts, opts: &Options) -> GoalLifecycle {
             via,
         });
 
-    // Survival is measured from landing (or from the first commit if nothing landed).
+    // Survival windows start when the code landed (or, if nothing landed, at
+    // the first commit); events before that are part of getting it done.
     let reference = landed_at.or(first_committed_at);
     let within = |at: Option<i64>, days: i64| -> bool {
         match (at, reference) {
-            (Some(at), Some(reference)) => at - reference <= days * DAY_MS,
+            (Some(at), Some(reference)) => at >= reference && at - reference <= days * DAY_MS,
             _ => false,
         }
     };
@@ -473,35 +469,79 @@ pub fn build(w: &WorkItem, facts: &Facts, opts: &Options) -> GoalLifecycle {
         ..Survival::default()
     };
     let mut seen_rework = BTreeSet::new();
-    for r in &facts.rework {
-        let from = (r.from.0.as_str(), r.from.1.as_str(), r.from.2);
-        let to = (r.to.0.as_str(), r.to.1.as_str(), r.to.2);
-        if !task_keys.contains(&from) || task_keys.contains(&to) || !seen_rework.insert(to) {
+    for r in &w.later_ai_rework {
+        if !seen_rework.insert(&r.to) {
             continue;
         }
         let at = r.to_ts.as_deref().and_then(parse_ts);
-        if within(at, 7) {
-            survival.ai_rework_7d += 1;
-        }
-        if within(at, SURVIVAL_DAYS) {
-            survival.ai_rework_30d += 1;
-            if r.rework_kind.as_deref() == Some("defect_correction") {
-                survival.defect_rework_30d += 1;
+        let defect = r.rework_kind.as_deref() == Some("defect_correction");
+        for (days, all, defects) in [
+            (
+                7,
+                &mut survival.ai_rework_7d,
+                &mut survival.defect_rework_7d,
+            ),
+            (
+                SURVIVAL_DAYS,
+                &mut survival.ai_rework_30d,
+                &mut survival.defect_rework_30d,
+            ),
+        ] {
+            if within(at, days) {
+                *all += 1;
+                *defects += usize::from(defect);
             }
         }
     }
     for c in &landed {
-        let fixed = c.first_bug_fix_at;
-        let since =
-            |days: i64| fixed.is_some_and(|f| c.landed_at.is_some_and(|l| f - l <= days * DAY_MS));
-        survival.bug_fix_7d += usize::from(since(7));
-        survival.bug_fix_30d += usize::from(since(SURVIVAL_DAYS));
+        // Measured from this commit's own landing.
+        let after_landing = |at: Option<i64>, days: i64| {
+            at.zip(c.landed_at)
+                .is_some_and(|(at, landed)| at >= landed && at - landed <= days * DAY_MS)
+        };
+        // A fix committed in this same goal is the goal finishing its own work.
+        let fixed_at = c
+            .first_bug_fix
+            .as_ref()
+            .filter(|(sha, _)| !shas.contains(sha))
+            .and_then(|(_, at)| *at);
+        survival.bug_fix_7d += usize::from(after_landing(fixed_at, 7));
+        survival.bug_fix_30d += usize::from(after_landing(fixed_at, SURVIVAL_DAYS));
+        // A revert without a recorded time (ingested before it was stored) counts as early.
+        let reverted_in =
+            |days| c.reverted && c.reverted_at.is_none_or(|at| after_landing(Some(at), days));
+        survival.reverted_7d += usize::from(reverted_in(7));
+        survival.reverted_30d += usize::from(reverted_in(SURVIVAL_DAYS));
         survival.ai_lines_landed += c.ai_lines_landed;
         survival.ai_lines_removed += c.ai_lines_removed;
         survival.churn_window_days = survival.churn_window_days.max(c.churn_window_days);
     }
 
-    let (survived, survival_reason) = judge(&outcome, commits.len(), landed.len(), &survival);
+    let survived_7d = judge(&outcome, commits.len(), landed.len(), &survival, 7);
+    let survived_30d = judge(
+        &outcome,
+        commits.len(),
+        landed.len(),
+        &survival,
+        SURVIVAL_DAYS,
+    );
+    // Until 30 days have passed, the 7-day verdict stands in, marked "so far".
+    let (survived, survival_reason) = match (&survived_30d, &survived_7d) {
+        ((None, reason), (Some(true), _)) if reason.starts_with("window open") => (
+            Some(true),
+            format!(
+                "survived {} days so far",
+                survival.days_since_landed.unwrap_or(0)
+            ),
+        ),
+        ((None, reason), (Some(false), seven)) if reason.starts_with("window open") => {
+            (Some(false), seven.clone())
+        }
+        ((None, reason), (None, seven)) if reason.starts_with("window open") => {
+            (None, seven.clone())
+        }
+        (thirty, _) => thirty.clone(),
+    };
     GoalLifecycle {
         goal_id: w.id.clone(),
         title: w.title.clone(),
@@ -532,11 +572,22 @@ pub fn build(w: &WorkItem, facts: &Facts, opts: &Options) -> GoalLifecycle {
         survival,
         survived,
         survival_reason,
+        survived_7d: survived_7d.0,
+        survived_30d: survived_30d.0,
     }
 }
 
-/// The single survived flag, and why. The first failing check wins.
-pub fn judge(outcome: &str, commits: usize, landed: usize, s: &Survival) -> (Option<bool>, String) {
+/// Whether the goal survived the first `days` after landing, and why. The
+/// first failing check wins. `None` while the window is still open, or when
+/// there is nothing to judge.
+pub fn judge(
+    outcome: &str,
+    commits: usize,
+    landed: usize,
+    s: &Survival,
+    days: i64,
+) -> (Option<bool>, String) {
+    let pick = |seven: usize, thirty: usize| if days <= 7 { seven } else { thirty };
     if outcome == "unknown" {
         return (None, "outcome unknown".into());
     }
@@ -549,36 +600,28 @@ pub fn judge(outcome: &str, commits: usize, landed: usize, s: &Survival) -> (Opt
     if landed == 0 {
         return (Some(false), "not landed".into());
     }
-    if s.reverted {
-        return (Some(false), "reverted".into());
+    if pick(s.reverted_7d, s.reverted_30d) > 0 {
+        return (Some(false), format!("reverted within {days} days"));
     }
-    if s.bug_fix_30d > 0 {
+    if pick(s.bug_fix_7d, s.bug_fix_30d) > 0 {
+        return (Some(false), format!("bug-fix follow-up within {days} days"));
+    }
+    if pick(s.defect_rework_7d, s.defect_rework_30d) > 0 {
         return (
             Some(false),
-            format!("bug-fix follow-up within {SURVIVAL_DAYS} days"),
+            format!("defect correction by later AI work within {days} days"),
         );
     }
-    if s.defect_rework_30d > 0 {
+    let churn_days = s.churn_window_days.unwrap_or(14);
+    if days >= churn_days && s.ai_lines_landed > 0 && s.ai_lines_removed * 2 > s.ai_lines_landed {
         return (
             Some(false),
-            format!("defect correction by later AI work within {SURVIVAL_DAYS} days"),
-        );
-    }
-    if s.ai_lines_landed > 0 && s.ai_lines_removed * 2 > s.ai_lines_landed {
-        return (
-            Some(false),
-            format!(
-                "most AI lines removed within {} days",
-                s.churn_window_days.unwrap_or(14)
-            ),
+            format!("most AI lines removed within {churn_days} days"),
         );
     }
     match s.days_since_landed {
-        Some(days) if days < MIN_SURVIVAL_DAYS => {
-            (None, format!("landed {days} days ago; too recent"))
-        }
-        Some(days) if days < SURVIVAL_DAYS => (Some(true), format!("survived {days} days so far")),
-        _ => (Some(true), format!("survived {SURVIVAL_DAYS} days")),
+        Some(age) if age < days => (None, format!("window open: landed {age} days ago")),
+        _ => (Some(true), format!("survived {days} days")),
     }
 }
 
@@ -648,8 +691,9 @@ pub struct Reconcile {
     pub work_commits: usize,
     pub work_landed_commits: usize,
     pub work_reverted_commits: usize,
-    /// Later tasks in other goals touching these goals' AI lines; `vca rework` relations.
-    pub ai_rework_relations: usize,
+    /// Later AI tasks in other goals that changed these goals' lines within 30
+    /// days of landing (`vca rework` relations).
+    pub ai_rework_after_landing_30d: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -759,7 +803,7 @@ pub fn summarize(rows: &[GoalLifecycle], items: &[WorkItem]) -> Summary {
         s.reconcile.commits += r.commits;
         s.reconcile.landed_commits += r.landed_commits;
         s.reconcile.reverted_commits += r.reverted_commits;
-        s.reconcile.ai_rework_relations += r.survival.ai_rework_30d;
+        s.reconcile.ai_rework_after_landing_30d += r.survival.ai_rework_30d;
         add_cost(&mut s.reconcile.goal_cost_usd, r.cost_usd);
     }
     let ids: BTreeSet<&str> = rows.iter().map(|r| r.goal_id.as_str()).collect();
@@ -787,22 +831,23 @@ mod tests {
     }
 
     #[test]
-    fn judge_orders_checks_and_waits_for_young_landings() {
-        assert_eq!(judge("unknown", 1, 1, &survival(40)).0, None);
+    fn judge_orders_checks_and_waits_for_the_window() {
+        assert_eq!(judge("unknown", 1, 1, &survival(40), 30).0, None);
         assert_eq!(
-            judge("partial", 1, 1, &survival(40)),
+            judge("partial", 1, 1, &survival(40), 30),
             (Some(false), "goal partial".into())
         );
-        assert_eq!(judge("done_verified", 0, 0, &survival(40)).1, "no code");
+        assert_eq!(judge("done_verified", 0, 0, &survival(40), 30).1, "no code");
         assert_eq!(
-            judge("done_verified", 2, 0, &Survival::default()).1,
+            judge("done_verified", 2, 0, &Survival::default(), 30).1,
             "not landed"
         );
-        assert_eq!(judge("done_verified", 1, 1, &survival(3)).0, None);
+        assert_eq!(judge("done_verified", 1, 1, &survival(3), 7).0, None);
         assert_eq!(
-            judge("done_verified", 1, 1, &survival(10)),
-            (Some(true), "survived 10 days so far".into())
+            judge("done_verified", 1, 1, &survival(10), 7),
+            (Some(true), "survived 7 days".into())
         );
+        assert_eq!(judge("done_verified", 1, 1, &survival(10), 30).0, None);
         let churned = Survival {
             ai_lines_landed: 10,
             ai_lines_removed: 6,
@@ -810,8 +855,15 @@ mod tests {
             ..survival(40)
         };
         assert_eq!(
-            judge("done_unverified", 1, 1, &churned).1,
+            judge("done_unverified", 1, 1, &churned, 30).1,
             "most AI lines removed within 14 days"
         );
+        // The 14-day churn window is longer than the 7-day check.
+        assert_eq!(judge("done_unverified", 1, 1, &churned, 7).0, Some(true));
+        let late_revert = Survival {
+            reverted: true,
+            ..survival(40)
+        };
+        assert_eq!(judge("done_verified", 1, 1, &late_revert, 30).0, Some(true));
     }
 }
