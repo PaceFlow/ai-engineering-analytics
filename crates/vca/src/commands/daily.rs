@@ -389,11 +389,11 @@ pub fn sources_for(args: SourcesArgs, context: crate::app::AppContext) -> Result
         }
         SourceCommand::List => serde_json::to_value(crate::delivery_sources::sources(&conn)?)?,
         SourceCommand::Status => serde_json::to_value(observation::coverage(&conn)?)?,
-        SourceCommand::Sync { name } => serde_json::to_value(crate::delivery_sources::sync_for(
-            &conn,
-            name.as_deref(),
-            context,
-        )?)?,
+        SourceCommand::Sync { name } => {
+            let reports = crate::delivery_sources::sync_for(&conn, name.as_deref(), context)?;
+            crate::insights::goal_delivery::refresh(&conn)?;
+            serde_json::to_value(reports)?
+        }
         SourceCommand::Import { file } => {
             serde_json::json!({"imported":delivery::import(&conn,&std::fs::read(file)?)?})
         }

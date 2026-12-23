@@ -4,6 +4,18 @@ Lessons from incidents and investigations that the code alone doesn't make obvio
 Add an entry when something cost real time to find. Keep each entry short: what happened,
 why, and the rule to follow now. Newest first.
 
+## A landed commit is not always the commit a release holds (2026-12)
+
+**What we found:** linking goal commits to releases (PAC-112), most goal commits that "landed"
+were squash-merged. `event_commit_outcome.merged_to_mainline_flag` is set when the commit's
+*lines* reach the mainline, not its SHA, so `git tag --contains <goal sha>` finds nothing for them.
+
+**Why:** a squash merge writes a new commit. The branch commit's SHA never enters mainline history.
+
+**Rule:** check release and deployment containment against the *landing* commit: the commit
+itself only when it is in mainline history, otherwise its PR's merge or squash commit
+(`goal_delivery::refresh` stores it as `landing_sha`). Walk tags once each with
+`git rev-list <tag> --not <earlier tags>`, not one `git tag --contains` per commit.
 ## Every task has an outcome label, but most are not from the goal checker (2026-12)
 
 **What happened:** `vca work` showed 1,236 of 1,239 goals as `open` (PAC-111). The goals looked

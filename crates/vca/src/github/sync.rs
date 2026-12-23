@@ -23,6 +23,7 @@ const GLOBAL_CONCURRENCY: usize = 8;
 const PER_REPO_CONCURRENCY: usize = 2;
 const OPEN_PR_REFRESH_TTL_HOURS: i64 = 6;
 const ISSUE_SCAN_TTL_HOURS: i64 = 6;
+const RELEASE_FETCH_TTL_HOURS: i64 = 6;
 
 type PullRequestKey = (String, i64);
 
@@ -229,6 +230,41 @@ where
             ))
         };
         persist_issue_scan_results(conn, &issue_scan_items, &issue_scan_results, &mut summary)?;
+    }
+    let release_repos = crate::insights::goal_delivery::stale_release_repos(
+        conn,
+        &(Utc::now() - Duration::hours(RELEASE_FETCH_TTL_HOURS))
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+    )?;
+    if !release_repos.is_empty() {
+        let runtime = Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("build GitHub release runtime")?;
+        for repo_key in release_repos {
+            let Some((owner, name)) = event_identity::github_repo_from_repo_key(&repo_key) else {
+                continue;
+            };
+            let repo = GitHubRepo {
+                repo_key: repo_key.clone(),
+                owner,
+                name,
+            };
+            match runtime.block_on(api.fetch_releases(&repo)) {
+                Ok(releases) => {
+                    summary.releases_upserted += releases.len();
+                    crate::insights::goal_delivery::save_github_releases(
+                        conn, &repo_key, &releases, None,
+                    )?;
+                }
+                Err(error) => crate::insights::goal_delivery::save_github_releases(
+                    conn,
+                    &repo_key,
+                    &[],
+                    Some(&error.to_string()),
+                )?,
+            }
+        }
     }
 
     rebuild_commit_pr_outcomes(conn)?;
@@ -863,9 +899,21 @@ fn load_commit_lookup_work_items(conn: &Connection) -> Result<Vec<CommitLookupWo
          LEFT JOIN fact_github_commit_pr_lookup lu
            ON lu.repo_key = o.repo_key
           AND lu.commit_sha = o.commit_sha
-         WHERE o.heavy_ai_flag = 1
-           AND o.repo_key LIKE 'git:github.com/%'
+         WHERE o.repo_key LIKE 'git:github.com/%'
            AND COALESCE(lu.status, '') != 'resolved'
+           AND (
+             o.heavy_ai_flag = 1
+             -- Other goal commits, so each goal's PR is known. Checked until they land;
+             -- a landed commit with no PR was a direct push and stays that way.
+             OR (
+               NOT (COALESCE(lu.status, '') = 'no_pr' AND o.merged_to_mainline_flag = 1)
+               AND EXISTS (
+                 SELECT 1 FROM fact_commit_session_match m
+                 WHERE m.repo_root = o.repo_root AND m.commit_sha = o.commit_sha
+                   AND m.matched_lines > 0
+               )
+             )
+           )
          ORDER BY o.repo_key, o.commit_sha",
     )?;
     let rows = statement.query_map([], |row| {

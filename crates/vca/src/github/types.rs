@@ -19,6 +19,16 @@ pub struct PullRequestRecord {
     pub html_url: Option<String>,
 }
 
+/// A published GitHub release, keyed by the tag it points at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseRecord {
+    pub tag: String,
+    pub name: Option<String>,
+    pub published_at: Option<String>,
+    pub html_url: Option<String>,
+    pub prerelease: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueRecord {
     pub number: i64,
@@ -111,4 +121,5 @@ pub struct GitHubSyncSummary {
     pub issues_upserted: usize,
     pub issue_fix_pull_requests_upserted: usize,
     pub pull_request_removed_hashes_upserted: usize,
+    pub releases_upserted: usize,
 }

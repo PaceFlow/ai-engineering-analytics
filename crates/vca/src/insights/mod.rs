@@ -5,6 +5,7 @@ pub mod context;
 pub mod corrective;
 pub mod daily;
 pub mod delivery;
+pub mod goal_delivery;
 pub mod habits;
 pub mod investigation;
 pub mod lifecycle;
@@ -33,6 +34,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(setup::SCHEMA)?;
     conn.execute_batch(observation::SCHEMA)?;
     conn.execute_batch(delivery::SCHEMA)?;
+    conn.execute_batch(goal_delivery::SCHEMA)?;
     audit::init(conn)?;
     crate::classify::overrides::migrate(conn)?;
     Ok(())

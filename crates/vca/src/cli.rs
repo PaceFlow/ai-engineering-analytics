@@ -4,7 +4,7 @@ const SESSION_AFTER_HELP: &str = "Examples:\n  vca session                 # def
 const DELIVERY_AFTER_HELP: &str = "Examples:\n  vca delivery                # default: grouped by model\n  vca delivery --model codex/gpt-5.4\n  vca delivery --overall\n  vca delivery --group-by provider\n  vca delivery --group-by task --task ABC-123\n  vca delivery --group-by branch\n  vca delivery --branch fix/cursor-new-partial-fate-schema\n\nMetrics:\n  Heavy commits: commits where matched AI-attributed lines are at least half of changed lines.\n  PR sync: completed GitHub PR lookups per heavy commit on github.com (see table column).\n  PR reach rate: among completed lookups, share where a pull request existed.\n  Mainline reach rate: share of heavy AI commits that later reached mainline.\n  Mainline lead: average hours from commit time to mainline reach (prefer a later mainline reach timestamp; otherwise use later PR merged time).\n  PR merge rate: among completed PR-linked lookups, share whose PR merged.";
 const QUALITY_AFTER_HELP: &str = "Examples:\n  vca quality                 # default: grouped by model\n  vca quality --model codex/gpt-5.4\n  vca quality --overall\n  vca quality --group-by provider\n  vca quality --group-by task --task ABC-123\n  vca quality --group-by branch\n  vca quality --branch fix/cursor-new-partial-fate-schema\n\nMetrics:\n  Code churn rate: share of AI-added lines on heavy AI commits that were removed again within the churn window.\n  Bug-after-merge rate: share of merged heavy AI commits that drew a later fix-like commit within 60 days.\n  Revert rate: share of heavy AI commits that were later reverted.";
 const COST_AFTER_HELP: &str = "Examples:\n  vca cost                    # default: grouped by model\n  vca cost --overall\n  vca cost --group-by provider\n  vca cost --group-by task --task ABC-123\n  vca cost --provider=opencode --all-projects   # cross-repo provider totals\n\nScoped reports default to the current git repo (unless --all-projects). Filters such as --provider still apply after that scope.\n\nMetrics:\n  Cost: API-equivalent model cost when token usage can be priced.\n  Cost/accepted LOC: priced session cost divided by accepted changed lines.\n  Coverage: sessions with priced cost over sessions with token usage.";
-const GITHUB_AFTER_HELP: &str = "Examples:\n  vca github token\n\nGitHub token setup:\n  Use this command to save, replace, or delete the local GitHub token used for PR sync during ingest.";
+const GITHUB_AFTER_HELP: &str = "Examples:\n  vca github token\n  vca github coverage\n\nGitHub token setup:\n  Use this command to save, replace, or delete the local GitHub token used for PR sync during ingest.\n\nGoal delivery coverage:\n  `vca github coverage` links each goal commit to its PR (merged, open or closed), the first tag or GitHub release that holds it, and the first live deployment from `vca sources`. Without a token only merged PRs found in local git and local tags are known.";
 
 /// Version string baked at build time, e.g.
 /// `0.2.0 (abc123def456 clean, 2026-05-13T15:00:00+03:00)`.
@@ -619,6 +619,12 @@ pub struct GitHubArgs {
 pub enum GitHubCommands {
     /// Save, replace, or delete the local GitHub token
     Token,
+    /// Per-repository coverage of goal commits linked to PRs, releases and deployments
+    Coverage {
+        /// Print JSON instead of a table
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -909,6 +915,7 @@ mod tests {
         match cli.command {
             Commands::GitHub(args) => match args.command {
                 GitHubCommands::Token => {}
+                GitHubCommands::Coverage { .. } => panic!("expected token"),
             },
             _ => panic!("expected github command"),
         }

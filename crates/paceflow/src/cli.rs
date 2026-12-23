@@ -322,6 +322,7 @@ mod tests {
         match cli.command {
             Commands::Analytics(vca::cli::Commands::GitHub(args)) => match args.command {
                 GitHubCommands::Token => {}
+                GitHubCommands::Coverage { .. } => panic!("expected token"),
             },
             _ => panic!("expected github command"),
         }
