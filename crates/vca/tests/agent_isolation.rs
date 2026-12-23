@@ -6,17 +6,18 @@
 //!
 //! Opt-in, because it needs the CLIs installed:
 //! ```bash
-//! cargo test -p vibe-coding-analytics --test agent_isolation -- --ignored --nocapture --test-threads=1
+//! cargo test -p vibe-coding-analytics --test agent_isolation -- --ignored --nocapture
 //! ```
 #![cfg(unix)]
 
 use anyhow::Result;
 use serde_json::{Value, json};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use vca::classify::backend;
 use vca::classify::client::DecisionRequest;
 use vca::classify::config::{Backend, ClassifierConfig};
@@ -28,6 +29,38 @@ const MARKERS: [&str; 5] = [
     "MARK_PROJECT",
     "MARK_TOOL",
 ];
+
+/// Sets environment variables for one test and puts them back on drop. Holds
+/// this binary's env lock, so the tests are safe without `--test-threads=1`.
+/// `drop` restores the variables before the lock field is dropped.
+struct TestEnv {
+    vars: Vec<(&'static str, Option<OsString>)>,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl TestEnv {
+    fn set(pairs: &[(&'static str, &dyn AsRef<std::ffi::OsStr>)]) -> Self {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let lock = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut vars = Vec::new();
+        for (key, value) in pairs {
+            vars.push((*key, std::env::var_os(key)));
+            unsafe { std::env::set_var(key, value) };
+        }
+        Self { vars, _lock: lock }
+    }
+}
+
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        for (key, original) in self.vars.drain(..).rev() {
+            match original {
+                Some(value) => unsafe { std::env::set_var(key, value) },
+                None => unsafe { std::env::remove_var(key) },
+            }
+        }
+    }
+}
 
 /// An HTTP server that records every request and refuses it.
 fn server() -> Result<(String, Arc<Mutex<Vec<String>>>)> {
@@ -149,12 +182,12 @@ fn claude_call_ignores_the_users_instructions_settings_hooks_and_mcp() -> Result
     // Project files, had the classifier started anywhere but its own directory.
     write(&home.path().join("CLAUDE.md"), "MARK_PROJECT")?;
     let (address, seen) = server()?;
-    unsafe {
-        std::env::set_var("CLAUDE_CONFIG_DIR", &user);
-        std::env::set_var("ANTHROPIC_BASE_URL", &address);
-        std::env::set_var("ANTHROPIC_API_KEY", "not-a-key");
-        std::env::set_var("CLAUDE_CODE_MAX_RETRIES", "0");
-    }
+    let _env = TestEnv::set(&[
+        ("CLAUDE_CONFIG_DIR", &user),
+        ("ANTHROPIC_BASE_URL", &address),
+        ("ANTHROPIC_API_KEY", &"not-a-key"),
+        ("CLAUDE_CODE_MAX_RETRIES", &"0"),
+    ]);
     let mut config = ClassifierConfig {
         backend: Backend::Claude,
         ..Default::default()
@@ -211,10 +244,7 @@ fn codex_call_ignores_the_users_instructions_config_hooks_and_mcp() -> Result<()
         ),
     )?;
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
-    unsafe {
-        std::env::set_var("CODEX_HOME", &user);
-        std::env::set_var("PROBE_KEY", "not-a-key");
-    }
+    let _env = TestEnv::set(&[("CODEX_HOME", &user), ("PROBE_KEY", &"not-a-key")]);
     let mut config = ClassifierConfig {
         backend: Backend::Codex,
         ..Default::default()

@@ -4,6 +4,31 @@ Lessons from incidents and investigations that the code alone doesn't make obvio
 Add an entry when something cost real time to find. Keep each entry short: what happened,
 why, and the rule to follow now. Newest first.
 
+## An env guard restored after its lock is a race; a stuck CI job may never have started (2026-12)
+
+**What happened:** `codex_sees_only_its_login_in_a_private_home` failed once on Linux CI
+(`left: ""`, `right: "./auth.json\n"`). Separately, `test (macos-15)` was cancelled after 15
+minutes on PRs #43, #44 and #45 and passed on rerun, which looked like a hanging test.
+
+**Why:** the Codex test helper returned `(lock, ScopedEnvVar)`. Tuple fields drop in order, so
+the lock was released first and the old `CODEX_HOME` came back a moment later, while the next
+test was already running with its own. That test then copied no `auth.json`. With a 50 ms delay
+in the restore, it failed 5 of 5 runs. On a developer machine the old value is the real
+`~/.codex`, so the race could also write the test's fake token over a real Codex login.
+The macOS jobs never ran a step. GitHub's annotation says "The job was not acquired by Runner
+of type hosted even after multiple attempts". The arm64 queue was full, and the Intel runner in
+the same runs started within seconds. Nothing in our tests hung.
+
+**Rules:**
+- `ScopedEnvVar` now panics if it sets or restores a variable without `test_support::lock_env()`
+  held on that thread. Take the lock before the first variable and drop it after the last. In a
+  struct or tuple, put the lock after the variables.
+- Integration tests that change env vars use their own lock and restore on drop
+  (`tests/agent_isolation.rs`, `tests/github_token_cli.rs`).
+- Before you chase a "hang", check whether the job ran any steps: `gh api
+  repos/<repo>/actions/jobs/<id> --jq '.runner_name, (.steps|length)'` and the job's annotations.
+  An empty runner name and 0 steps mean a runner problem, not a code problem.
+
 ## Exit codes are the contract for setup agents (2026-12)
 
 **What happened:** a clean-machine run of `skills/setup-vca` (PAC-95) could not finish sync

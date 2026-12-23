@@ -43,13 +43,20 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # A full run takes 3 min on Linux and macOS, 9 on Windows. A run that is
+    # still going after this is a hang, and shows up as a timed-out step.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         os:
           - ubuntu-24.04
           - windows-2022
-          - macos-15
+          # Not macos-15 (arm64): in Dec 2026 its jobs were often never
+          # picked up ("not acquired by Runner ... after multiple attempts")
+          # and were cancelled after 15 min with no step run. The Intel queue
+          # starts within seconds.
+          - macos-15-intel
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
