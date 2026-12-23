@@ -448,8 +448,16 @@ pub fn collect_sync_events(conn: &Connection, scope: &SyncScope) -> Result<Vec<L
     collect_commit_pr_outcome_events(conn, scope, &mut events)?;
     // Goals are derived from many tables; a problem there must not hold back
     // the other events.
-    if let Err(err) = collect_goal_outcome_events(conn, scope, &mut events) {
-        eprintln!("Goal outcomes left out of this sync: {err:#}");
+    match vca::insights::work::items(conn) {
+        Ok(goals) => {
+            if let Err(err) = collect_goal_outcome_events(conn, scope, &goals, &mut events) {
+                eprintln!("Goal outcomes left out of this sync: {err:#}");
+            }
+            if let Err(err) = collect_goal_lifecycle_events(conn, scope, &goals, &mut events) {
+                eprintln!("Goal lifecycle left out of this sync: {err:#}");
+            }
+        }
+        Err(err) => eprintln!("Goals left out of this sync: {err:#}"),
     }
     Ok(events)
 }
@@ -1116,48 +1124,18 @@ fn collect_commit_pr_outcome_events(
 fn collect_goal_outcome_events(
     conn: &Connection,
     scope: &SyncScope,
+    goals: &[vca::insights::work::WorkItem],
     output: &mut Vec<LocalSyncEvent>,
 ) -> Result<()> {
-    let mut owner = conn.prepare(
-        "SELECT repo_key, repo_root, member_email, device_id
-         FROM event_session_quality
-         WHERE provider = ?1 AND session_id = ?2 AND repo_key IS NOT NULL AND repo_key != ''
-         LIMIT 1",
-    )?;
+    let mut owner = conn.prepare(GOAL_OWNER_SQL)?;
     let time = |ms: Option<i64>| {
         ms.and_then(chrono::DateTime::from_timestamp_millis)
             .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
     };
-    for goal in vca::insights::work::items(conn)? {
-        let mut found = None;
-        for member in &goal.members {
-            found = owner
-                .query_row(
-                    params![member.task.provider, member.task.session_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, Option<String>>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, Option<String>>(3)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            if found.is_some() {
-                break;
-            }
-        }
-        let Some((repo_key, repo_root, member_email, device_id)) = found else {
+    for goal in goals {
+        let Some((repo_key, member_email, device_id)) = goal_owner(&mut owner, goal, scope)? else {
             continue;
         };
-        if scope
-            .repo_root
-            .as_deref()
-            .is_some_and(|root| repo_root.as_deref() != Some(root))
-        {
-            continue;
-        }
         let Some(started_at) = time(goal.started_at) else {
             continue;
         };
@@ -1205,6 +1183,153 @@ fn collect_goal_outcome_events(
         ));
     }
     Ok(())
+}
+
+/// The repository and member a goal is synced under: the first of its
+/// sessions that has a synced quality row.
+const GOAL_OWNER_SQL: &str = "SELECT repo_key, repo_root, member_email, device_id
+     FROM event_session_quality
+     WHERE provider = ?1 AND session_id = ?2 AND repo_key IS NOT NULL AND repo_key != ''
+     LIMIT 1";
+
+/// `(repo_key, member_email, device_id)` for a goal inside `scope`, or `None`
+/// when no session of the goal was synced or the goal is outside the scope.
+fn goal_owner(
+    owner: &mut rusqlite::Statement<'_>,
+    goal: &vca::insights::work::WorkItem,
+    scope: &SyncScope,
+) -> Result<Option<(String, String, Option<String>)>> {
+    for member in &goal.members {
+        let found = owner
+            .query_row(
+                params![member.task.provider, member.task.session_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((repo_key, repo_root, member_email, device_id)) = found {
+            if scope
+                .repo_root
+                .as_deref()
+                .is_some_and(|root| repo_root.as_deref() != Some(root))
+            {
+                return Ok(None);
+            }
+            return Ok(Some((repo_key, member_email, device_id)));
+        }
+    }
+    Ok(None)
+}
+
+/// One event per goal joining its cost, outcome, delivery and whether its
+/// code survived 30 days (`vca work lifecycle`). Only counts, flags, tool and
+/// model names, and times are sent: no titles, prompt text, file paths, local
+/// repository roots, tag names or PR numbers.
+///
+/// Nothing in the payload moves day by day (no "days since landed"), so a
+/// goal is re-sent only when its facts change or a survival threshold passes.
+fn collect_goal_lifecycle_events(
+    conn: &Connection,
+    scope: &SyncScope,
+    items: &[vca::insights::work::WorkItem],
+    output: &mut Vec<LocalSyncEvent>,
+) -> Result<()> {
+    use vca::insights::lifecycle;
+    let opts = lifecycle::Options {
+        now_ms: chrono::Utc::now().timestamp_millis(),
+        git_tags: true,
+    };
+    let records = lifecycle::records(conn, items, &opts)?;
+    let mut owner = conn.prepare(GOAL_OWNER_SQL)?;
+    for (goal, record) in items.iter().zip(records.iter()) {
+        let Some((repo_key, member_email, device_id)) = goal_owner(&mut owner, goal, scope)? else {
+            continue;
+        };
+        let Some(started_at) = goal
+            .started_at
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        else {
+            continue;
+        };
+        output.push(build_local_sync_event(
+            "event_goal_lifecycle",
+            format!(
+                "{}|{}|{}",
+                repo_key,
+                stable_key_part(Some(member_email.clone())),
+                goal.id
+            ),
+            Some(repo_key),
+            Some(member_email),
+            device_id,
+            Some(started_at),
+            goal_lifecycle_payload(record),
+        ));
+    }
+    Ok(())
+}
+
+fn goal_lifecycle_payload(r: &vca::insights::lifecycle::GoalLifecycle) -> Value {
+    let merged_prs = r.pull_requests.iter().filter(|p| p.merged).count();
+    json!({
+        "goal_id": r.goal_id,
+        "outcome": r.outcome,
+        "outcome_source": r.outcome_source,
+        "started_at": r.started_at,
+        "completed_at": r.completed_at,
+        "tools": r.tools,
+        "models": r.models,
+        "primary_tool": r.primary_tool,
+        "primary_model": r.primary_model,
+        "tokens": r.tokens,
+        "cost_usd": r.cost_usd,
+        "cost_to_completion_usd": r.cost_to_completion_usd,
+        "commit_count": r.commits,
+        "landed_commit_count": r.landed_commits,
+        "reverted_commit_count": r.reverted_commits,
+        "pull_request_count": r.pull_requests.len(),
+        "merged_pull_request_count": merged_prs,
+        "merged_flag": i64::from(merged_prs > 0 || r.landed_commits > 0),
+        "landed_at": r.landed_at,
+        "released_flag": i64::from(r.released.is_some()),
+        "released_at": r.released.as_ref().and_then(|rel| rel.at.clone()),
+        "release_via": r.released.as_ref().and_then(|rel| rel.via.split(':').next().map(str::to_string)),
+        "survived": r.survived,
+        "survived_7d": r.survived_7d,
+        "survived_30d": r.survived_30d,
+        "survival_reason_code": survival_reason_code(&r.survival_reason),
+        "ai_rework_30d": r.survival.ai_rework_30d,
+        "defect_rework_30d": r.survival.defect_rework_30d,
+        "bug_fix_30d": r.survival.bug_fix_30d,
+    })
+}
+
+/// A stable code for the lifecycle's survival reason, so the backend never
+/// parses English. The reason comes from `lifecycle::judge` (or its "so far"
+/// stand-in while the 30-day window is open); `other` means a reason this
+/// client does not know yet.
+fn survival_reason_code(reason: &str) -> &'static str {
+    match reason {
+        "outcome unknown" => "outcome_unknown",
+        "no code" => "no_code",
+        "not landed" => "not_landed",
+        r if r.starts_with("goal ") => "goal_not_done",
+        r if r.starts_with("reverted") => "reverted",
+        r if r.starts_with("bug-fix follow-up") => "bug_fix_followup",
+        r if r.starts_with("defect correction") => "defect_rework",
+        r if r.starts_with("most AI lines removed") => "ai_lines_removed",
+        r if r.starts_with("window open") => "too_recent",
+        r if r.starts_with("survived") && r.ends_with("so far") => "survived_so_far",
+        r if r.starts_with("survived") => "survived_30d",
+        _ => "other",
+    }
 }
 
 fn append_query_rows<T>(
@@ -2101,5 +2226,211 @@ mod tests {
                 .all(|event| event.event_type != "event_goal_outcome")
         );
         Ok(())
+    }
+
+    #[test]
+    fn goal_lifecycle_is_synced_without_conversation_text_or_paths() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        init_app_schema(&conn)?;
+        store_goal_session(&conn, "goal-session", "/work/app")?;
+
+        let events = collect_sync_events(&conn, &SyncScope { repo_root: None })?;
+        let lifecycles = events
+            .iter()
+            .filter(|event| event.event_type == "event_goal_lifecycle")
+            .collect::<Vec<_>>();
+        assert_eq!(lifecycles.len(), 1, "{events:#?}");
+        let event = lifecycles[0];
+        let outcome = events
+            .iter()
+            .find(|event| event.event_type == "event_goal_outcome")
+            .expect("goal outcome");
+        // Same goal key and owner as the goal outcome, so the backend joins them.
+        assert_eq!(event.event_key, outcome.event_key);
+        assert_eq!(event.repo_key, outcome.repo_key);
+        assert_eq!(event.member_email, outcome.member_email);
+        assert_eq!(event.occurred_at, outcome.occurred_at);
+        let p = &event.payload;
+        assert_eq!(p["goal_id"], outcome.payload["goal_id"]);
+        assert_eq!(p["tools"], json!(["codex"]));
+        assert_eq!(p["commit_count"], json!(0));
+        assert_eq!(p["merged_flag"], json!(0));
+        assert_eq!(p["released_flag"], json!(0));
+        assert!(p["survival_reason_code"].is_string(), "{p}");
+        for key in [
+            "outcome",
+            "outcome_source",
+            "models",
+            "primary_tool",
+            "primary_model",
+            "tokens",
+            "cost_usd",
+            "cost_to_completion_usd",
+            "landed_commit_count",
+            "reverted_commit_count",
+            "pull_request_count",
+            "merged_pull_request_count",
+            "landed_at",
+            "released_at",
+            "release_via",
+            "survived",
+            "survived_7d",
+            "survived_30d",
+            "ai_rework_30d",
+            "defect_rework_30d",
+            "bug_fix_30d",
+        ] {
+            assert!(p.get(key).is_some(), "missing {key}: {p}");
+        }
+        let text = p.to_string();
+        assert!(!text.contains("secret parser"), "{text}");
+        assert!(!text.contains("/work/app"), "{text}");
+        assert!(p.get("title").is_none() && p.get("repo").is_none(), "{p}");
+
+        let other = collect_sync_events(
+            &conn,
+            &SyncScope {
+                repo_root: Some("/work/other".into()),
+            },
+        )?;
+        assert!(
+            other
+                .iter()
+                .all(|event| event.event_type != "event_goal_lifecycle")
+        );
+        Ok(())
+    }
+
+    fn lifecycle_record(
+        survival: vca::insights::lifecycle::Survival,
+    ) -> vca::insights::lifecycle::GoalLifecycle {
+        use vca::insights::lifecycle::judge;
+        let (survived_7d, _) = judge("done_verified", 1, 1, &survival, 7);
+        let (survived_30d, reason) = judge("done_verified", 1, 1, &survival, 30);
+        vca::insights::lifecycle::GoalLifecycle {
+            goal_id: "g".into(),
+            title: "t".into(),
+            repo: None,
+            work_kind: "feature".into(),
+            intent: "build".into(),
+            state: "completed".into(),
+            outcome: "done_verified".into(),
+            outcome_label: None,
+            outcome_source: "completion".into(),
+            started_at: None,
+            completed_at: None,
+            tools: vec![],
+            models: vec![],
+            primary_tool: None,
+            primary_model: None,
+            tokens: 0,
+            cost_usd: None,
+            cost_to_completion_usd: None,
+            commits: 1,
+            landed_commits: 1,
+            reverted_commits: 0,
+            first_committed_at: None,
+            landed_at: None,
+            pull_requests: vec![],
+            pr_lookups: 0,
+            released: None,
+            survival,
+            survived: survived_30d.or(survived_7d),
+            survival_reason: reason,
+            survived_7d,
+            survived_30d,
+        }
+    }
+
+    #[test]
+    fn every_judge_reason_has_a_reason_code() {
+        use vca::insights::lifecycle::{Survival, judge};
+        let days = |d: i64| Survival {
+            days_since_landed: Some(d),
+            ..Survival::default()
+        };
+        let cases = [
+            ("unknown", 1, 1, days(40), "outcome_unknown"),
+            ("partial", 1, 1, days(40), "goal_not_done"),
+            ("done_verified", 0, 0, days(40), "no_code"),
+            ("done_verified", 2, 0, Survival::default(), "not_landed"),
+            (
+                "done_verified",
+                1,
+                1,
+                Survival {
+                    reverted: true,
+                    reverted_30d: 1,
+                    ..days(40)
+                },
+                "reverted",
+            ),
+            (
+                "done_verified",
+                1,
+                1,
+                Survival {
+                    bug_fix_30d: 1,
+                    ..days(40)
+                },
+                "bug_fix_followup",
+            ),
+            (
+                "done_verified",
+                1,
+                1,
+                Survival {
+                    defect_rework_30d: 1,
+                    ..days(40)
+                },
+                "defect_rework",
+            ),
+            (
+                "done_unverified",
+                1,
+                1,
+                Survival {
+                    ai_lines_landed: 10,
+                    ai_lines_removed: 6,
+                    churn_window_days: Some(14),
+                    ..days(40)
+                },
+                "ai_lines_removed",
+            ),
+            ("done_verified", 1, 1, days(10), "too_recent"),
+            ("done_verified", 1, 1, days(40), "survived_30d"),
+        ];
+        for (outcome, commits, landed, survival, code) in cases {
+            let (_, reason) = judge(outcome, commits, landed, &survival, 30);
+            assert_eq!(survival_reason_code(&reason), code, "{reason}");
+        }
+        assert_eq!(
+            survival_reason_code("survived 12 days so far"),
+            "survived_so_far"
+        );
+        assert_eq!(survival_reason_code("something new"), "other");
+    }
+
+    #[test]
+    fn goal_lifecycle_payload_has_no_day_counter() {
+        use vca::insights::lifecycle::Survival;
+        let at = |d: i64| {
+            let mut r = lifecycle_record(Survival {
+                days_since_landed: Some(d),
+                ..Survival::default()
+            });
+            // The record's own "so far" reason while the 30-day window is open.
+            r.survival_reason = format!("survived {d} days so far");
+            r
+        };
+        let (a, b) = (
+            goal_lifecycle_payload(&at(12)),
+            goal_lifecycle_payload(&at(13)),
+        );
+        // A goal is not re-sent every day while nothing about it changes.
+        assert_eq!(a, b);
+        assert_eq!(a["survived_7d"], json!(true));
+        assert_eq!(a["survived_30d"], Value::Null);
+        assert_eq!(a["survival_reason_code"], json!("survived_so_far"));
     }
 }
