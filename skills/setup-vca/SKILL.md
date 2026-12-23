@@ -32,7 +32,7 @@ cargo search paceflow --limit 1   # latest published version
 On Windows, find binaries with `Get-Command paceflow`; elsewhere use `command -v paceflow`.
 
 - `paceflow` present and at the latest version: skip.
-- `paceflow` present but older: ask, then upgrade with the same commands as an install.
+- `paceflow` present but older: ask, then upgrade. If `paceflow upgrade --help` works, run `paceflow upgrade`: it uses the install method of the current binary and keeps config and the schedule. Older versions have no `upgrade` command; upgrade them with the same commands as an install.
 - `paceflow` missing: install with the first option that works.
   1. `cargo binstall -y paceflow` (prebuilt, fast). Use it only when `cargo binstall --version` worked. Do not install `cargo-binstall` first.
   2. Release archive (prebuilt, no Rust needed). Use it when `cargo binstall` is missing and the platform has an archive. Assets on <https://github.com/PaceFlow/ai-engineering-analytics/releases/latest>:

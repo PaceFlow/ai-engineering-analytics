@@ -210,6 +210,8 @@ impl SyncApiClient {
         // interactive pauses (for example, while the user types a verification code between
         // person-link request and verify calls).
         let client = Client::builder()
+            .user_agent(sync_user_agent())
+            .default_headers(sync_client_headers())
             .pool_max_idle_per_host(0)
             .connect_timeout(Duration::from_secs(15))
             .build()?;
@@ -618,6 +620,24 @@ pub fn last_sync_run_state(
     )
     .optional()
     .map_err(Into::into)
+}
+
+/// Header naming the client version on every sync request, so Paceflow can
+/// show which members run an old client (the push body carries it too, but
+/// `status` and `repositories` have no body).
+pub const CLIENT_VERSION_HEADER: &str = "x-paceflow-client-version";
+
+pub fn sync_user_agent() -> String {
+    format!("paceflow/{}", env!("CARGO_PKG_VERSION"))
+}
+
+fn sync_client_headers() -> reqwest::header::HeaderMap {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        CLIENT_VERSION_HEADER,
+        reqwest::header::HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+    );
+    headers
 }
 
 pub fn make_push_request(events: &[LocalSyncEvent]) -> SyncPushRequest {
@@ -1949,6 +1969,39 @@ mod tests {
         let status = runtime.block_on(authenticated.status("01ORG"))?;
         assert_eq!(status.total_events, 3);
         assert_eq!(status.organization_name.as_deref(), Some("Example Org"));
+        Ok(())
+    }
+
+    #[test]
+    fn api_client_sends_the_client_version_on_every_request() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0_u8; 4096];
+            let read = std::io::Read::read(&mut stream, &mut buf).expect("read");
+            let body = json_response(
+                "{\"organization_id\":\"01ORG\",\"total_events\":0,\"last_event_at\":null}",
+            );
+            std::io::Write::write_all(&mut stream, body.as_bytes()).expect("write");
+            String::from_utf8_lossy(&buf[..read]).to_ascii_lowercase()
+        });
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let client = SyncApiClient::new(format!("http://{addr}"), Some("token".into()))?;
+        runtime.block_on(client.status("01ORG"))?;
+        let request = server.join().expect("server thread");
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(
+            request.contains(&format!("{CLIENT_VERSION_HEADER}: {version}\r\n")),
+            "{request}"
+        );
+        assert!(
+            request.contains(&format!("user-agent: paceflow/{version}\r\n")),
+            "{request}"
+        );
         Ok(())
     }
 

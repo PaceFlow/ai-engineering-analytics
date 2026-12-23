@@ -14,6 +14,8 @@ cargo install --locked paceflow
 
 Install either or both. Each package installs only its own executable: `vibe-coding-analytics` installs `vca`; `paceflow` installs `paceflow`. Prebuilt archives are available in [GitHub Releases](https://github.com/PaceFlow/ai-engineering-analytics/releases), with `cargo binstall vibe-coding-analytics` and `cargo binstall paceflow` support.
 
+Upgrade with `vca upgrade` or `paceflow upgrade`. It uses the method the binary was installed with (cargo, Homebrew or a release archive) and keeps configuration, analytics data and the sync schedule. Once a day, a run in a terminal checks crates.io and prints one line when a newer release exists. Set `VCA_NO_UPDATE_CHECK=1` (or `PACEFLOW_NO_UPDATE_CHECK=1`) to turn the check off. See [Upgrade](packaging/INSTALL.md#upgrade).
+
 ```bash
 vca ingest
 vca session

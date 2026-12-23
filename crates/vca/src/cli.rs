@@ -105,7 +105,12 @@ pub enum Commands {
     /// Optional AI task splitting and labels via Jev on OpenRouter, or your local Claude Code or Codex (opt-in, previewable)
     #[command(after_help = CLASSIFY_AFTER_HELP)]
     Classify(ClassifyArgs),
+    /// Upgrade to the latest published release with the method it was installed with
+    #[command(after_help = UPGRADE_AFTER_HELP)]
+    Upgrade(crate::commands::upgrade::UpgradeArgs),
 }
+
+const UPGRADE_AFTER_HELP: &str = "Examples:\n  vca upgrade            # install the latest release in place\n  vca upgrade --check    # show installed and latest version and what upgrade would run\n\nHow it upgrades:\n  cargo (~/.cargo/bin): cargo binstall -y <crate>, or cargo install --locked <crate> without cargo-binstall\n  Homebrew: brew upgrade <formula>\n  release archive (anywhere else): downloads the release archive for this platform and replaces the binary in place\n\nConfiguration, analytics data and the sync schedule stay as they are.\n\nUpdate notice:\n  Once a day, a run in a terminal checks crates.io for a newer release and prints one line if there is one.\n  Turn it off with VCA_NO_UPDATE_CHECK=1 (or PACEFLOW_NO_UPDATE_CHECK=1 for paceflow).";
 
 const REWORK_AFTER_HELP: &str = "Examples:\n  vca rework                          # spend split, suspected defects, relations\n  vca rework --kind defect_correction\n  vca rework --days 90 --here\n\nEvidence levels: L0 AI lines later changed · L1 later fix signal · L2 fix linked to a bug issue ·\nL3 classifier says defect correction · L4 confirmed by you. Correlation, not causation.";
 

@@ -13,5 +13,6 @@ pub mod report_layout;
 pub mod report_scope;
 pub mod session;
 pub mod tui;
+pub mod upgrade;
 
 pub mod daily;
