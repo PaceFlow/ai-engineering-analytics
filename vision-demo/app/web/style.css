@@ -1,4 +1,4 @@
-/* One indigo band, serif headings, fine lines, smooth pill controls. No pictures or 3D.
+/* Georgia headings, Segoe text, dark blue top bar, soft controls. No pictures or 3D.
    Fonts come from the computer, because VCA loads nothing from the internet. */
 :root{color-scheme:light;--bg:#fff;--soft:#f3f3ff;--ink:#17172b;--muted:#5c5d73;--line:#e2e2f2;--control:#85869c;--accent:#4946e0;--on-accent:#fff;--bar:#b3b1ff;--good:#17693b;--good-bg:#e6f4ec;--bad:#a72a1e;--bad-bg:#fcebe8;--band:#4946e0;--lift:0 1px 2px rgba(20,18,80,.06),0 4px 14px rgba(40,38,150,.1);--glow:0 6px 18px rgba(73,70,224,.3);--serif:Georgia,"Iowan Old Style","Times New Roman",serif}
 [data-theme="dark"]{color-scheme:dark;--bg:#191928;--soft:#25253a;--ink:#ededf5;--muted:#b4b5cc;--line:#383850;--control:#73748c;--accent:#b9b8ff;--on-accent:#14142b;--bar:#6c69cf;--good:#7fd6a2;--good-bg:#16301f;--bad:#ff9f94;--bad-bg:#3a1c19;--band:#4340cf;--lift:0 1px 2px rgba(0,0,0,.4),0 4px 14px rgba(0,0,0,.3);--glow:0 6px 18px rgba(0,0,0,.4)}
@@ -165,6 +165,107 @@ dialog::backdrop{background:rgba(15,14,50,.5)}
 dt{font-weight:600}
 dd{margin:0 0 12px;color:var(--muted)}
 
+/* elegant finish: a tinted page with white cards on it, a softly lit band, small-caps labels and serif figures */
+:root{--page:#f7f7fc;--card:#fff;--hair:rgba(73,70,224,.12);--shadow:0 1px 2px rgba(20,18,80,.04),0 10px 30px -8px rgba(40,38,150,.12);--shadow-hi:0 2px 4px rgba(20,18,80,.05),0 18px 40px -10px rgba(40,38,150,.22);--fill:linear-gradient(180deg,#6e6bf2,#4946e0);--fill-soft:linear-gradient(180deg,#d3d1ff,#b3b1ff)}
+[data-theme="dark"]{--page:#141422;--card:#1d1d2f;--hair:rgba(185,184,255,.14);--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px -8px rgba(0,0,0,.5);--shadow-hi:0 2px 4px rgba(0,0,0,.4),0 18px 40px -10px rgba(0,0,0,.6);--fill:linear-gradient(180deg,#d0cfff,#b9b8ff);--fill-soft:linear-gradient(180deg,#7d7ae0,#6c69cf)}
+body{background:var(--page)}
+.topbar,.band{background-color:var(--band);background-image:radial-gradient(900px 340px at 88% -20%,rgba(255,255,255,.2),transparent 60%),radial-gradient(rgba(255,255,255,.09) 1px,transparent 1.2px),linear-gradient(165deg,rgba(20,18,110,.28),transparent 55%);background-size:auto,22px 22px,auto;background-attachment:fixed}
+.band{box-shadow:inset 0 -1px 0 rgba(255,255,255,.12)}
+.logo{display:inline-flex;align-items:center;gap:10px}
+.logo::before{content:"";width:12px;height:12px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 4px rgba(255,255,255,.16)}
+#answer{border-top-color:rgba(255,255,255,.16)}
+#answer h2{font-size:12px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.78)}
+.big{letter-spacing:-.01em}
+.body section>h2,.body section>.head h2{position:relative;padding-top:14px}
+.body section>h2::before,.body section>.head h2::before{content:"";position:absolute;top:0;left:0;width:28px;height:2px;border-radius:2px;background:var(--accent)}
+.rows,figure,.tile,.notice{background:var(--card);border-color:var(--hair);box-shadow:var(--shadow)}
+.notice{border:1px solid var(--hair)}
+.row{border-bottom-color:var(--line)}
+.tile{padding:18px 20px 16px;border-radius:18px;transition:background-color .2s ease,border-color .2s ease,box-shadow .25s ease,transform .25s ease}
+.tile:hover{border-color:var(--hair);box-shadow:var(--shadow-hi);transform:translateY(-2px)}
+.tile>span:first-child,.tile .name{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.tile .name .tag{letter-spacing:0;text-transform:none}
+.tile b{font-family:var(--serif);font-weight:400;font-size:38px;line-height:1.2;margin:10px 0 2px}
+.tile[aria-pressed=true]{background:var(--card);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),var(--shadow-hi)}
+figure{border-radius:20px}
+figcaption h3{font-family:var(--serif);font-weight:400;font-size:19px}
+.track{height:10px;border-radius:99px}
+.track i{background:var(--fill);border-radius:99px}
+.bar i{background:var(--fill-soft);border-radius:4px 4px 0 0}
+.bar[aria-pressed=true] i{background:var(--fill)}
+.bar{border-bottom-color:var(--line)}
+.bar:hover,.bar[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+.seg{background:var(--card);border:1px solid var(--hair);box-shadow:var(--shadow)}
+.btn,select{background-color:var(--card)}
+.todo li:first-child{border-top-color:var(--hair)}
+.tag{font-size:13px;font-weight:600}
+.detail{background:color-mix(in srgb,var(--accent) 4%,var(--card))}
+dialog{background:var(--card);border-radius:20px}
+
+/* ---- Matches the download page: its colours, plain labels,
+   soft tinted buttons and a quiet segmented switch. ---- */
+:root{--sans:"Segoe UI",-apple-system,system-ui,sans-serif;--accent:#2e2dbf;--band:#2e2dbf;--bar:#c9cbf6;--soft:#f5f6fd;--line:#e4e7f2;--control:#cdd2e3;--ink:#020817;--muted:#526075;--page:#fff;--card:#fff;--hair:#e4e7f2;--accent-soft:#eef0ff;--accent-ring:#c9cbf6;--fill:#2e2dbf;--fill-soft:#c9cbf6;--shadow:0 1px 2px rgba(2,8,23,.04),0 8px 24px rgba(46,45,191,.06);--shadow-hi:0 2px 6px rgba(2,8,23,.05),0 16px 36px rgba(46,45,191,.1)}
+[data-theme="dark"]{--bg:#050816;--page:#050816;--card:#0b1024;--soft:#11183a;--ink:#f1f5ff;--muted:#97a1bd;--line:rgba(165,180,252,.14);--hair:rgba(165,180,252,.14);--control:rgba(165,180,252,.28);--accent:#a5b4fc;--on-accent:#050816;--bar:#4f46e5;--accent-soft:rgba(99,102,241,.16);--accent-ring:rgba(129,140,248,.45);--fill:#a5b4fc;--fill-soft:#4f46e5;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35);--shadow-hi:0 2px 6px rgba(0,0,0,.45),0 18px 40px rgba(0,0,0,.5)}
+body{font-family:var(--sans);background:var(--page)}
+h1,h2,h3,.big,.logo,.tile b,figcaption h3{font-family:var(--sans);letter-spacing:-.03em}
+h1,h2,.big{font-weight:700}
+h1{font-size:clamp(30px,4vw,44px)}
+h2{font-size:28px}
+h3,figcaption h3{font-size:18px;font-weight:700;letter-spacing:-.01em}
+.big{font-size:clamp(28px,4vw,40px)}
+/* white top instead of the indigo band */
+.topbar,.band{background:var(--page);background-image:none;color:var(--ink);box-shadow:none}
+.topbar{border-bottom:1px solid var(--line)}
+.logo{color:var(--ink);font-weight:800;font-size:22px;letter-spacing:-.02em}
+.logo::before{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-soft)}
+.topbar .link,.band a{color:var(--accent)}
+.band p,.band .head-info,.band p.big{color:var(--ink)}
+.band .head-info,.band p:not(.big){color:var(--muted)}
+.topbar :focus-visible,.band :focus-visible{outline-color:var(--accent)}
+.band .btn,.band select{background-color:var(--card);border-color:var(--control);color:var(--ink)}
+.band .btn:hover,.band select:hover{background-color:var(--soft);border-color:var(--accent-ring)}
+.band select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23526075' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.band .in{padding-top:36px;padding-bottom:40px}
+#answer{border-top:1px solid var(--line)}
+#answer h2{font:600 15px var(--sans);letter-spacing:0;text-transform:none;color:var(--accent)}
+/* section titles: no short line above them */
+.body section>h2,.body section>.head h2{padding-top:0}
+.body section>h2::before,.body section>.head h2::before{display:none}
+/* plain labels, not spaced capitals */
+.tile>span:first-child,.tile .name{font-size:14px;font-weight:600;letter-spacing:0;text-transform:none;color:var(--muted)}
+.tile b{font-weight:700;font-size:34px;letter-spacing:-.03em}
+.tile{border-radius:16px}
+.tile:hover{transform:none}
+.rows,figure{border-radius:16px}
+/* buttons: soft tint, 12px corners, no glow */
+.btn,select,input:not([type=checkbox]){border-radius:12px;box-shadow:none}
+.btn.primary{background:var(--accent-soft);border-color:transparent;color:var(--accent);box-shadow:none}
+.btn.primary:hover{background:var(--accent-ring);filter:none}
+/* switches: quiet grey bar, the chosen option on white */
+.seg{background:var(--soft);border:0;border-radius:12px;padding:4px;box-shadow:none}
+.seg button{border-radius:9px;font-weight:600}
+.seg button[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 1px 3px rgba(2,8,23,.12)}
+[data-theme="dark"] .seg button[aria-pressed=true]{background:#18204a}
+.tag{font-weight:600}
+
+/* dark blue top bar with round icon buttons */
+.topbar{background:#1f1e9c;border-bottom:0;color:#fff}
+[data-theme="dark"] .topbar{background:#11183a}
+.topbar .in{gap:10px;padding-top:14px;padding-bottom:14px}
+.topbar .logo{color:#fff}
+.topbar .logo::before{border-color:#fff;box-shadow:0 0 0 4px rgba(255,255,255,.18)}
+.topbar :focus-visible{outline-color:#fff}
+.round{display:inline-grid;place-items:center;width:40px;height:40px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.08);color:#fff;font:700 17px var(--sans);transition:background-color .2s ease,border-color .2s ease}
+.round:hover{background:rgba(255,255,255,.2);border-color:#fff}
+.round svg{width:19px;height:19px}
+[data-theme="dark"] #theme-btn .moon,:root:not([data-theme="dark"]) #theme-btn .sun{display:none}
+/* Text: Georgia headings and numbers, Segoe for everything else */
+html body{font-family:"Segoe UI",-apple-system,system-ui,sans-serif}
+html h1,html h2,html .big,html .logo,html .tile b,html figcaption h3,html h3{font-family:Georgia,"Times New Roman",serif;font-weight:400;letter-spacing:0}
+html h3,html figcaption h3{font-weight:500}
+html .btn,html .seg button,html .tag,html .tile>span:first-child,html .tile .name,html #answer h2,html .row b,html tbody td,html .hval b,html .day b{font-weight:600}
+html button,html select,html input{font-family:inherit}
+html .logo{font-weight:700}
 @media (max-width:640px){
   .in{padding-inline:18px}
   .tiles,.tiles.n6,.tiles.n5,.tiles.n3{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -173,6 +274,7 @@ dd{margin:0 0 12px;color:var(--muted)}
   figure{padding:18px}
   .seg button{padding-inline:13px}
   .tile b{font-size:30px}
+  .topbar,.band{background-attachment:scroll}
   .row{padding:14px 16px}
   button.row{flex-wrap:wrap;gap:6px 12px}
   button.row .date{width:auto;flex:1}
@@ -180,10 +282,13 @@ dd{margin:0 0 12px;color:var(--muted)}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 @media print{
-  :root,[data-theme]{color-scheme:light;--bg:#fff;--soft:#fff;--ink:#000;--muted:#444;--line:#ccc;--accent:#4946e0;--bar:#b3b1ff;--good:#17693b;--bad:#a72a1e;--band:#fff}
+  :root,[data-theme]{color-scheme:light;--page:#fff;--card:#fff;--shadow:none;--shadow-hi:none;--bg:#fff;--soft:#fff;--ink:#000;--muted:#444;--line:#ccc;--accent:#4946e0;--bar:#b3b1ff;--good:#17693b;--bad:#a72a1e;--band:#fff}
   .topbar,.no-print{display:none!important}
   .band,.band p,.band p.big,.band .head-info,#answer h2,.band select{color:#000}
   .band .in{padding-top:0;padding-bottom:0}
+  .band{background:none;box-shadow:none}
+  #answer h2{color:#444}
+  .tile{transform:none}
   .band select{border:0;background:none;padding:0}
   .bar i,.track i{print-color-adjust:exact;-webkit-print-color-adjust:exact}
   .body section{break-inside:avoid}

@@ -610,7 +610,8 @@ function printReport() {
 // ------------------------------------------------------------------ theme and help
 function setTheme(t) {
   document.documentElement.dataset.theme = t;
-  $('#theme-btn').textContent = t === 'dark' ? 'Light mode' : 'Dark mode';
+  const label = t === 'dark' ? 'Light mode' : 'Dark mode';
+  $('#theme-btn').setAttribute('aria-label', label); $('#theme-btn').title = label;
 }
 $('#theme-btn').addEventListener('click', () => {
   const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
