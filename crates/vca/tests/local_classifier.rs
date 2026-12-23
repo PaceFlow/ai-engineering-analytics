@@ -164,7 +164,7 @@ fn local_backend_plans_runs_and_reports_without_an_openrouter_key() -> Result<()
     assert!(status.contains("over 0 runs"), "{status}");
     assert!(!status.contains("zdr"), "{status}");
     assert!(
-        status.contains("Answered locally this month: claude-code/claude-haiku-5-5 2"),
+        status.contains("Answered locally this month: claude-code/claude-haiku-5-5 1 · claude-code/claude-sonnet-5-5 1"),
         "{status}"
     );
     Ok(())

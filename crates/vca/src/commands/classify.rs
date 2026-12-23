@@ -117,20 +117,11 @@ pub fn run(args: ClassifyArgs, _context: AppContext) -> Result<()> {
                         "--agent-model, --agent-path and --outcome-model need a local backend; add --backend claude or codex"
                     );
                 };
-                match outcome_model.as_deref() {
-                    None => {}
-                    Some("default") => agent.outcome_model = None,
-                    Some(config::OUTCOME_MODEL_OFF) => {
-                        agent.outcome_model = Some(config::OUTCOME_MODEL_OFF.into())
-                    }
-                    Some(model) => {
-                        config::check_agent_model(backend, model)?;
-                        agent.outcome_model = Some(model.to_string());
-                    }
+                if let Some(input) = outcome_model {
+                    agent.outcome_model = config::outcome_model_setting(backend, &input)?;
                 }
                 if let Some(model) = agent_model {
-                    config::check_agent_model(backend, &model)?;
-                    agent.model = Some(model);
+                    agent.model = Some(config::check_agent_model(backend, &model)?);
                 }
                 if let Some(path) = agent_path {
                     let path = std::path::absolute(path)?;
@@ -503,9 +494,13 @@ fn status(conn: &Connection, config: &ClassifierConfig) -> Result<()> {
     );
     let local: Vec<(String, i64)> = conn
         .prepare(
-            "SELECT model, SUM(units_sent) FROM classifier_run
-             WHERE endpoint LIKE 'local:%' AND started_at >= datetime('now', 'start of month')
-             GROUP BY model HAVING SUM(units_sent) > 0 ORDER BY model",
+            // Per request, so a separate outcome model is counted on its own;
+            // requests logged before the model column count under the run's model.
+            "SELECT COALESCE(q.model, r.model), COUNT(*)
+             FROM classifier_request q JOIN classifier_run r ON r.run_id = q.run_id
+             WHERE r.endpoint LIKE 'local:%' AND q.status IN ('ok', 'invalid_answer')
+               AND r.started_at >= datetime('now', 'start of month')
+             GROUP BY 1 ORDER BY 1",
         )?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;

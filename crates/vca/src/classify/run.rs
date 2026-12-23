@@ -33,9 +33,13 @@ const SEGMENT_BATCH_TURNS: usize = 30;
 /// Shortest message that counts as a repeated request. Shorter repeats ("go",
 /// "continue") are replies, not requests.
 const REPEAT_MIN_CHARS: usize = 80;
+/// Most text a re-sent message may add after the earlier one and still count
+/// as a repeat ("…, it's a bug fix"). A longer addition can be new work, so the
+/// classifier is asked.
+const REPEAT_MAX_ADDED_CHARS: usize = 120;
 
 /// Turns (by position) whose message repeats an earlier turn's message word
-/// for word, alone or with more text after it, mapped to the first such
+/// for word, alone or with a short addition after it, mapped to the first such
 /// earlier turn. A platform re-run or a re-sent prompt continues the goal it
 /// repeats, so it is not asked about.
 fn repeated_requests(turns: &[TurnFacts]) -> BTreeMap<usize, usize> {
@@ -48,9 +52,10 @@ fn repeated_requests(turns: &[TurnFacts]) -> BTreeMap<usize, usize> {
         }
         let repeated = earlier.iter().find(|(_, before)| {
             text == *before
-                || text
-                    .strip_prefix(before.as_str())
-                    .is_some_and(|rest| rest.starts_with([' ', ',', '.', ';', ':', '!', '?']))
+                || text.strip_prefix(before.as_str()).is_some_and(|rest| {
+                    rest.starts_with([' ', ',', '.', ';', ':', '!', '?'])
+                        && rest.chars().count() <= REPEAT_MAX_ADDED_CHARS
+                })
         });
         match repeated {
             Some((first, _)) => {
@@ -1756,16 +1761,24 @@ impl Runner<'_> {
              WHERE source = 'jev' AND unit_kind = ?1 AND unit_key = ?2 AND cache_key = ?3",
             params![unit_kind, unit_key, key],
         )?;
-        // Only answers to the same questions: the task outcome may come from a
-        // request of its own, next to the other task labels.
-        for question in questions.keys() {
-            self.conn.execute(
+        // Older answers for this unit are superseded, except that a split task
+        // outcome (its own request on its own model) and the other task labels
+        // leave each other's answers alone. Questions a level leaves out are
+        // still superseded, so no stale answer stays current.
+        let split_outcome = unit_kind == "task" && self.outcome.is_some();
+        let scope = match (split_outcome, questions.contains_key("outcome")) {
+            (true, true) => "AND question_id = 'outcome'",
+            (true, false) => "AND question_id <> 'outcome'",
+            (false, _) => "",
+        };
+        self.conn.execute(
+            &format!(
                 "UPDATE classification_result SET superseded_by = -1
                  WHERE source = 'jev' AND unit_kind = ?1 AND unit_key = ?2 AND cache_key <> ?3
-                   AND question_id = ?4 AND superseded_by IS NULL",
-                params![unit_kind, unit_key, key, question],
-            )?;
-        }
+                   AND superseded_by IS NULL {scope}"
+            ),
+            params![unit_kind, unit_key, key],
+        )?;
         Ok(Some(Asked { answers }))
     }
 
@@ -1841,8 +1854,8 @@ impl Runner<'_> {
         self.conn.execute(
             "INSERT INTO classifier_request (
                 run_id, unit_kind, unit_key, cache_key, payload_sha256, est_tokens, input_tokens,
-                cost_usd, http_status, status, attempts, degraded_level, redactions, error
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                cost_usd, http_status, status, attempts, degraded_level, redactions, error, model
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 run_id,
                 unit_kind,
@@ -1857,7 +1870,9 @@ impl Runner<'_> {
                 attempts as i64,
                 degraded_level,
                 redactions as i64,
-                error
+                error,
+                // The outcome request runs with the outcome model's settings.
+                self.config.model_name()
             ],
         )?;
         self.record_job_unit(
@@ -2879,6 +2894,35 @@ mod tests {
 
     /// Session with three user turns: a feature ask, a different goal, and a
     /// return to the first goal.
+    /// One session `s1` whose user turns are `users`, each with a short reply.
+    fn seeded_with(users: &[&str]) -> Result<(Connection, SessionRef)> {
+        let conn = Connection::open_in_memory()?;
+        crate::db::init_app_schema(&conn)?;
+        let mut record = SessionRecord::new("claude", "s1");
+        record.started_at = Some("2026-10-01T10:00:00Z".into());
+        record.ended_at = Some("2026-10-01T11:00:00Z".into());
+        for (turn, user) in users.iter().enumerate() {
+            let at = |minute: usize| format!("2026-10-01T10:{:02}:00Z", turn * 10 + minute);
+            record
+                .messages
+                .push(message(&format!("u{turn}"), &at(0), "user", user));
+            record
+                .messages
+                .push(message(&format!("a{turn}"), &at(1), "assistant", "Done."));
+        }
+        store_session_record(&conn, &record)?;
+        crate::db::session_store::refresh_session_roots(&conn)?;
+        crate::insights::refresh(&conn)?;
+        Ok((
+            conn,
+            SessionRef {
+                provider: "claude".into(),
+                session_id: "s1".into(),
+                repo_root: None,
+            },
+        ))
+    }
+
     fn seeded() -> Result<(Connection, SessionRef)> {
         let conn = Connection::open_in_memory()?;
         crate::db::init_app_schema(&conn)?;
@@ -3194,6 +3238,147 @@ mod tests {
         );
         let overrides = BTreeMap::from([(2, 5)]);
         assert_eq!(segment_judged(&turns, &overrides, &repeats), vec![1, 4, 6]);
+    }
+
+    #[test]
+    fn a_repeat_needs_80_chars_and_at_most_a_short_addition() {
+        let turns: Vec<TurnFacts> = [
+            "x".repeat(79),
+            "x".repeat(79),
+            "y".repeat(80),
+            "y".repeat(80),
+            format!(
+                "{} {}",
+                "y".repeat(80),
+                "z".repeat(REPEAT_MAX_ADDED_CHARS - 1)
+            ),
+            format!("{} {}", "y".repeat(80), "z".repeat(REPEAT_MAX_ADDED_CHARS)),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, user)| TurnFacts {
+            index: index as i64,
+            user: user.clone(),
+            ..TurnFacts::default()
+        })
+        .collect();
+        assert_eq!(
+            repeated_requests(&turns),
+            BTreeMap::from([(3, 2), (4, 2)]),
+            "79 chars is a reply, 80 a request; the addition counts its leading space"
+        );
+    }
+
+    #[test]
+    fn a_repeat_then_different_work_still_opens_a_new_goal() -> Result<()> {
+        let prompt = "You are running as a local coding agent. Your assigned issue ID is 42. \
+                      Start by reading the issue, then complete it.";
+        let different = "Separate thing: write a migration that adds an index to the billing \
+                         table, then backfill the invoice totals for last month and check them.";
+        let (conn, session) = seeded_with(&[
+            prompt,
+            prompt,
+            // The prompt re-sent with clearly different work after it.
+            &format!("{prompt} {different}"),
+            different,
+        ])?;
+        let asked = std::sync::Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let log = asked.clone();
+        let client = ScriptedClient::new(move |request| {
+            log.lock()
+                .unwrap()
+                .push(request.questions.keys().cloned().collect());
+            Ok(canned_response(request, |name, _| {
+                if name == "turn_3" {
+                    ("new_goal".into(), 0.9)
+                } else {
+                    ("same_goal".into(), 0.9)
+                }
+            }))
+        });
+        run(
+            &conn,
+            &client,
+            &config(),
+            std::slice::from_ref(&session),
+            &RunOptions {
+                passes: Passes {
+                    segment: true,
+                    feedback: false,
+                    labels: false,
+                    completion: false,
+                    rework: false,
+                    stages: false,
+                    skills: false,
+                    prs: false,
+                    starts: false,
+                },
+                ..options(1.0)
+            },
+        )?;
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![vec!["turn_2".to_string(), "turn_3".to_string()]],
+            "the plain repeat is not asked; the long addition and the new work are"
+        );
+        let rows: Vec<(i64, String)> = conn
+            .prepare(
+                "SELECT task_index, turn_list FROM derived_task
+                 WHERE session_id = 's1' ORDER BY task_index",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(rows, vec![(0, "0,1,2".to_string()), (1, "3".to_string())]);
+        Ok(())
+    }
+
+    #[test]
+    fn asking_a_task_again_at_a_lower_level_retires_answers_it_no_longer_asks() -> Result<()> {
+        let dropped: Vec<String> = task_label_questions(Level::Conversation)
+            .keys()
+            .filter(|question| {
+                !task_label_questions(Level::EvidenceOnly).contains_key(question.as_str())
+            })
+            .cloned()
+            .collect();
+        assert!(!dropped.is_empty());
+        let (conn, session) = seeded()?;
+        let client = scripted();
+        let passes = Passes {
+            segment: false,
+            feedback: false,
+            labels: true,
+            completion: false,
+            rework: false,
+            stages: false,
+            skills: false,
+            prs: false,
+            starts: false,
+        };
+        for level in [Level::Conversation, Level::EvidenceOnly] {
+            run(
+                &conn,
+                &client,
+                &config(),
+                std::slice::from_ref(&session),
+                &RunOptions {
+                    level,
+                    passes,
+                    ..options(1.0)
+                },
+            )?;
+        }
+        for question in &dropped {
+            let current: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM classification_result
+                 WHERE source = 'jev' AND unit_kind = 'task' AND question_id = ?1
+                   AND superseded_by IS NULL",
+                [question],
+                |row| row.get(0),
+            )?;
+            assert_eq!(current, 0, "{question} keeps a stale answer");
+        }
+        Ok(())
     }
 
     #[test]

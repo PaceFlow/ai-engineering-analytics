@@ -18,7 +18,13 @@ pub fn blocked_reason(config: &ClassifierConfig) -> Result<Option<String>> {
             )
         }),
         backend => {
-            if let Err(error) = config::check_agent_model(backend, config.active_model()) {
+            let outcome = config.outcome_config();
+            let models = std::iter::once(config.active_model())
+                .chain(outcome.as_ref().map(|outcome| outcome.active_model()));
+            if let Some(error) = models
+                .filter_map(|model| config::check_agent_model(backend, model).err())
+                .next()
+            {
                 Some(error.to_string())
             } else {
                 agent::find_binary(config)

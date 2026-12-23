@@ -165,7 +165,8 @@ CREATE TABLE IF NOT EXISTS classifier_request (
     degraded_level TEXT,
     redactions     INTEGER NOT NULL DEFAULT 0,
     error          TEXT,
-    created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    model          TEXT
 );
 
 CREATE TABLE IF NOT EXISTS classification_result (
