@@ -115,6 +115,9 @@ pub struct PrMetrics {
     pub engineering_delivery_minutes: Distribution,
     pub pr_lead_minutes: Distribution,
     pub deployment_lag_minutes: Distribution,
+    /// First commit of the PR's goals to the PR being opened (weekly trends only).
+    #[serde(default)]
+    pub time_to_pr_minutes: Distribution,
     pub tokens_per_delivered_pr: Distribution,
     pub activity_per_delivered_pr: Distribution,
     pub conversations_per_delivered_pr: Distribution,
@@ -753,10 +756,9 @@ fn report_inner(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Res
                     .map(|d| d.id.clone()),
             );
             if contains(merged)
-                && let (Some(a), Some(b)) = (created, merged)
-                && b >= a
+                && let Some(lead) = super::delivery::pr_lead_minutes(e)
             {
-                pr_lead.push((b - a) as f64 / 60000.0);
+                pr_lead.push(lead);
             }
             if contains(deployed) {
                 day.pull_requests.deployed += 1;

@@ -677,7 +677,25 @@ struct Context<'a> {
     source_end: Option<i64>,
     transition: Option<(i64, i64)>,
 }
-fn completed_at(w: &WorkItem, cutoff: i64) -> Option<&work::Completion> {
+/// Goal cycle time: first prompt to the completion, in minutes.
+pub fn cycle_minutes(w: &WorkItem, c: &work::Completion) -> Option<f64> {
+    w.started_at.map(|s| (c.at - s).max(0) as f64 / 60_000.0)
+}
+/// Agent activity up to the completion (idle gaps over 30 minutes already removed).
+pub fn active_minutes(w: &WorkItem, c: &work::Completion) -> f64 {
+    work::union_minutes(
+        w.activity
+            .iter()
+            .filter_map(|a| {
+                let end = a.end_ms.min(c.at);
+                (end > a.start_ms).then_some((a.start_ms, end))
+            })
+            .collect(),
+    )
+}
+/// The goal's completion as of `cutoff`: the latest supported completion of
+/// its latest task started before `cutoff`, unless the goal was reopened after it.
+pub fn completed_at(w: &WorkItem, cutoff: i64) -> Option<&work::Completion> {
     let member = w
         .members
         .iter()
@@ -772,6 +790,7 @@ fn summarize(
     let mut pr_leads = vec![];
     let mut deployment_lags = vec![];
     let mut delivery_leads = vec![];
+    let mut time_to_pr = vec![];
     let mut failures = BTreeSet::new();
     let mut rollbacks = BTreeSet::new();
     for e in ctx.delivery_evidence {
@@ -799,18 +818,26 @@ fn summarize(
                 && deployed.is_none_or(|d| d >= finish.min(ctx.now)),
         );
         if inside(merged)
-            && let (Some(a), Some(b)) = (opened, merged)
-            && b >= a
+            && let Some(lead) = super::delivery::pr_lead_minutes(e)
         {
-            pr_leads.push((b - a) as f64 / 60000.0);
+            pr_leads.push(lead);
+        }
+        // First commit of the PR's goals to the PR being opened.
+        if inside(opened)
+            && let Some(first) = works
+                .iter()
+                .filter(|w| e.work_ids.contains(&w.id))
+                .filter_map(|w| w.code.first_committed_at)
+                .min()
+            && let Some(minutes) = super::delivery::time_to_pr_minutes(first, e)
+        {
+            time_to_pr.push(minutes);
         }
         if inside(deployed) {
             p.pull_requests.deployed += 1;
             p.pull_requests.bug_fix_prs_deployed += usize::from(e.intent == "bug_fix");
-            if let (Some(a), Some(b)) = (merged, deployed)
-                && b >= a
-            {
-                deployment_lags.push((b - a) as f64 / 60000.0);
+            if let Some(lag) = super::delivery::deployment_lag_minutes(e) {
+                deployment_lags.push(lag);
             }
             let associated: Vec<_> = works
                 .iter()
@@ -847,6 +874,7 @@ fn summarize(
     p.pull_requests.pr_lead_minutes = super::daily::distribution(pr_leads, 0);
     p.pull_requests.deployment_lag_minutes = super::daily::distribution(deployment_lags, 0);
     p.pull_requests.engineering_delivery_minutes = super::daily::distribution(delivery_leads, 0);
+    p.pull_requests.time_to_pr_minutes = super::daily::distribution(time_to_pr, 0);
     p.coverage.before_first_observation = ctx.history_start.is_some_and(|at| start < at);
     p.coverage.source_incomplete = ctx.source_incomplete;
     let mut goals: BTreeMap<String, Mix> = BTreeMap::new();
@@ -1042,22 +1070,8 @@ fn summarize(
             if spanning || ctx.scope.verified_only && !c.verified {
                 excluded += 1;
             } else {
-                cycles.push((
-                    w.id.clone(),
-                    w.started_at.map(|s| (c.at - s).max(0) as f64 / 60_000.0),
-                ));
-                active.push((
-                    w.id.clone(),
-                    Some(work::union_minutes(
-                        w.activity
-                            .iter()
-                            .filter_map(|a| {
-                                let end = a.end_ms.min(c.at);
-                                (end > a.start_ms).then_some((a.start_ms, end))
-                            })
-                            .collect(),
-                    )),
-                ));
+                cycles.push((w.id.clone(), cycle_minutes(w, c)));
+                active.push((w.id.clone(), Some(active_minutes(w, c))));
                 let us: Vec<_> = w
                     .usage
                     .iter()
@@ -1207,6 +1221,35 @@ fn deltas(a: &Period, b: &Period) -> Vec<Delta> {
             (x.samples, y.samples),
             (x.missing, y.missing),
             (x.excluded, y.excluded),
+        ));
+    }
+    let (x, y) = (&a.pull_requests, &b.pull_requests);
+    for (metric, x, y) in [
+        (
+            "time_to_pr_minutes",
+            &x.time_to_pr_minutes,
+            &y.time_to_pr_minutes,
+        ),
+        ("pr_lead_minutes", &x.pr_lead_minutes, &y.pr_lead_minutes),
+        (
+            "deployment_lag_minutes",
+            &x.deployment_lag_minutes,
+            &y.deployment_lag_minutes,
+        ),
+        (
+            "engineering_delivery_minutes",
+            &x.engineering_delivery_minutes,
+            &y.engineering_delivery_minutes,
+        ),
+    ] {
+        values.push(delta(
+            metric,
+            x.median,
+            y.median,
+            "value",
+            (x.samples, y.samples),
+            (x.missing, y.missing),
+            (0, 0),
         ));
     }
     for (metric, x, y) in [

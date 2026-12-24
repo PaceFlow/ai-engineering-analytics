@@ -278,6 +278,18 @@ pub fn report_text(report: &Report) -> String {
             p.coverage.heuristic_intents,
             p.coverage.pending_links
         );
+        let pr = &p.pull_requests;
+        let dist = |d: &crate::insights::daily::Distribution| {
+            format!("{}/{} ({})", num(d.median), num(d.p90), d.samples)
+        };
+        let _ = writeln!(
+            out,
+            "  Delivery minutes median/p90 (n): time to PR {} · PR lead {} · deployment lag {} · first work to live {}",
+            dist(&pr.time_to_pr_minutes),
+            dist(&pr.pr_lead_minutes),
+            dist(&pr.deployment_lag_minutes),
+            dist(&pr.engineering_delivery_minutes)
+        );
         let _ = writeln!(
             out,
             "  Native usage complete: {}/{} work items; empty conversations excluded: {}. Runtime outcomes: {} succeeded, {} failed (goal completion assessed separately).",
@@ -477,8 +489,12 @@ pub fn lifecycle_text(s: &lifecycle::Summary, rows: Option<&[lifecycle::GoalLife
         duration(cy.work_active.p75_minutes)
     );
     let _ = writeln!(out, "  to commit      {}", stage(&cy.to_commit));
+    let _ = writeln!(out, "  time to PR     {}", stage(&cy.time_to_pr));
+    let _ = writeln!(out, "  PR lead        {}", stage(&cy.pr_lead));
+    let _ = writeln!(out, "  deploy lag     {}", stage(&cy.deployment_lag));
     let _ = writeln!(out, "  to land        {}", stage(&cy.to_land));
     let _ = writeln!(out, "  to release     {}", stage(&cy.to_release));
+    let _ = writeln!(out, "  to live        {}", stage(&cy.delivery_lead));
     let _ = writeln!(
         out,
         "  total          {}   ends at release {} · at landing {}",
@@ -576,12 +592,17 @@ pub fn lifecycle_text(s: &lifecycle::Summary, rows: Option<&[lifecycle::GoalLife
                 None => "undecided",
             };
             let cy = &g.cycle;
-            let cycle = if cy.work_minutes.is_some() || cy.total_minutes.is_some() {
+            let cycle = if cy.work_minutes.is_some()
+                || cy.total_minutes.is_some()
+                || cy.pr_lead_minutes.is_some()
+            {
                 format!(
-                    " · work {} ({} active) → commit {} → land {} → release {} = {}{}",
+                    " · work {} ({} active) → commit {} → PR {} (lead {}) → land {} → release {} = {}{}",
                     duration(cy.work_minutes),
                     duration(cy.work_active_minutes),
                     duration(cy.to_commit_minutes),
+                    duration(cy.time_to_pr_minutes),
+                    duration(cy.pr_lead_minutes),
                     duration(cy.to_land_minutes),
                     duration(cy.to_release_minutes),
                     duration(cy.total_minutes),
