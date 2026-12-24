@@ -484,7 +484,7 @@ fn milestone_excludes_spanning_lifecycle_but_keeps_spend() -> Result<()> {
         None,
     )?;
     let o = trends::Options {
-        around: Some(id),
+        around: Some(id.to_string()),
         timezone: Some("UTC".into()),
         ..Default::default()
     };
@@ -1040,6 +1040,16 @@ fn config_changes_are_dated_by_the_real_commit_time() -> Result<()> {
         !rows.iter().any(|o| o.identity == "src/lib.rs"),
         "a non-config file change must not produce an observation"
     );
+    // `trends --around` takes the git observation directly.
+    let o = trends::Options {
+        around: Some(row.id.clone()),
+        timezone: Some("UTC".into()),
+        ..Default::default()
+    };
+    let report = trends::report_at(&c, &o, at())?;
+    let marker = report.comparison.unwrap().milestone.unwrap();
+    assert_eq!(marker.kind, "observation:git");
+    assert_eq!(marker.observation_id.as_deref(), Some(row.id.as_str()));
     // Re-running is a no-op: no duplicate observation for the same commit+path.
     setup::capture(&c, None, &[])?;
     let rows = setup::observations(&c, None)?;
