@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VCA</title>
+<link rel="stylesheet" href="style.css">
+<script>
+/* Pick the theme before the page paints: the one chosen last time, else light. */
+(function () { var t; try { t = JSON.parse(localStorage.getItem('vca.theme')); } catch (e) {}
+  if (t !== 'light' && t !== 'dark') t = 'light';
+  document.documentElement.dataset.theme = t; })();
+</script>
+</head>
+<body>
+<header class="topbar"><div class="in">
+  <a class="logo" href="#/projects">VCA</a>
+  <button id="theme-btn" class="round" type="button"><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg></button>
+  <button id="help-btn" class="round" type="button" aria-haspopup="dialog" aria-label="Help" title="Help"><span aria-hidden="true">?</span></button>
+</div></header>
+<main id="main" tabindex="-1"></main>
+
+<dialog id="help" aria-labelledby="help-title">
+  <h2 id="help-title">Help</h2>
+  <dl>
+    <dt>AI setup change</dt><dd>An edit to a file that guides your AI, like AGENTS.md or CLAUDE.md.</dd>
+    <dt>Task</dt><dd>A merged pull request or branch.</dd>
+    <dt>Time per task</dt><dd>From the first commit to the merge.</dd>
+    <dt>Before and after</dt><dd>The 6 weeks on each side of a change.</dd>
+    <dt>AI cost</dt><dd>An estimate from list prices. Your plan may cost less. Cursor is not included.</dd>
+    <dt>AI results</dt><dd>The same numbers as the VCA command line, for all branches of the project. Update reads your latest history.</dd>
+    <dt>AI commit</dt><dd>A commit where AI wrote at least half of the changed lines.</dd>
+    <dt>Privacy</dt><dd>Your prompts and code are never shown or uploaded. If you saved a GitHub token for the command line, Update also asks GitHub about your pull requests.</dd>
+  </dl>
+  <form method="dialog"><button class="btn">Close</button></form>
+</dialog>
+<script src="app.js"></script>
+</body>
+</html>

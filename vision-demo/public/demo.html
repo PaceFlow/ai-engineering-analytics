@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VCA demo · Test a change</title>
+<meta name="claude:search" content="Clickable demo of Quick test, an early design for VCA. It walks through testing a change to an AI coding setup: the same nine small tasks run without and with the change, then a keep it, undo it or no clear difference result with a bar chart. All numbers are examples and nothing is read from the visitor's computer.">
+<script>
+// Same light or dark choice as the VCA page that opened this one.
+(() => { let t = window.name; if (t !== 'dark' && t !== 'light') { try { t = localStorage.getItem('vca-site-theme'); } catch { t = null; } }
+  document.documentElement.dataset.theme = t === 'dark' || t === 'light' ? t : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; })();
+</script>
+<style>
+/* Georgia headings, Segoe text, dark blue top bar, soft controls. No pictures or 3D.
+   Fonts come from the computer, because VCA loads nothing from the internet. */
+:root{color-scheme:light;--bg:#fff;--soft:#f3f3ff;--ink:#17172b;--muted:#5c5d73;--line:#e2e2f2;--control:#85869c;--accent:#4946e0;--on-accent:#fff;--bar:#b3b1ff;--good:#17693b;--good-bg:#e6f4ec;--bad:#a72a1e;--bad-bg:#fcebe8;--band:#4946e0;--lift:0 1px 2px rgba(20,18,80,.06),0 4px 14px rgba(40,38,150,.1);--glow:0 6px 18px rgba(73,70,224,.3);--serif:Georgia,"Iowan Old Style","Times New Roman",serif}
+[data-theme="dark"]{color-scheme:dark;--bg:#191928;--soft:#25253a;--ink:#ededf5;--muted:#b4b5cc;--line:#383850;--control:#73748c;--accent:#b9b8ff;--on-accent:#14142b;--bar:#6c69cf;--good:#7fd6a2;--good-bg:#16301f;--bad:#ff9f94;--bad-bg:#3a1c19;--band:#4340cf;--lift:0 1px 2px rgba(0,0,0,.4),0 4px 14px rgba(0,0,0,.3);--glow:0 6px 18px rgba(0,0,0,.4)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Segoe UI",system-ui,sans-serif}
+.in{max-width:960px;margin:0 auto;padding:0 24px}
+main{outline:0}
+h1,h2,.big,.logo{font-family:var(--serif);font-weight:400}
+h1{font-size:clamp(28px,4vw,38px);line-height:1.15;margin:0 0 10px;overflow-wrap:anywhere}
+h2{font-size:24px;line-height:1.25;margin:0 0 12px}
+p{margin:0 0 12px}
+small{font-size:13px}
+.muted{color:var(--muted)}
+.error,.bad{color:var(--bad)}
+.good{color:var(--good)}
+.grow{flex:1;min-width:0;overflow-wrap:anywhere}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* title band */
+.topbar,.band{background:var(--band);color:#fff}
+.topbar{margin-bottom:-1px}
+.topbar .in{display:flex;align-items:center;gap:24px;padding-top:18px;padding-bottom:18px}
+.logo{margin-right:auto;font-size:22px;letter-spacing:.04em;color:#fff;text-decoration:none}
+.band .in{padding-top:28px;padding-bottom:44px}
+.band p:last-child{margin-bottom:0}
+.band p,.band .head-info{color:#ececff}
+.topbar .link,.band a{color:#fff}
+.topbar :focus-visible,.band :focus-visible{outline-color:#fff}
+.band .btn,.band select{background-color:rgba(255,255,255,.08);border-color:rgba(255,255,255,.5);box-shadow:none;color:#fff}
+.band select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23ececff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.band .btn:hover,.band select:hover{background-color:rgba(255,255,255,.18);border-color:#fff}
+.band option{background:var(--bg);color:var(--ink)}
+.head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin-bottom:12px}
+.head h1,.head h2{margin:0}
+.head-info{display:flex;flex-wrap:wrap;align-items:center;gap:10px 28px}
+.head-info label{max-width:100%}
+#answer{margin-top:36px;padding-top:28px;border-top:1px solid rgba(255,255,255,.2)}
+#answer h2{font:inherit;color:#ececff;margin-bottom:4px}
+.big{font-size:clamp(30px,4.6vw,44px);line-height:1.15;margin-bottom:10px}
+.band p.big{color:#fff}
+
+/* content */
+.body{padding-top:40px;padding-bottom:88px}
+.body section,#waiting{margin-top:56px;scroll-margin-top:24px}
+.body section:first-child{margin-top:0}
+
+/* controls */
+a,.link{color:var(--accent);text-underline-offset:4px;text-decoration-thickness:1px}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+.link{background:none;border:0;padding:0;color:var(--accent);text-decoration:underline;text-decoration-thickness:1px}
+.btn,select,input:not([type=checkbox]){min-height:42px;padding:8px 20px;background-color:var(--bg);border:1px solid var(--control);border-radius:999px;transition:background-color .2s ease,border-color .2s ease,box-shadow .2s ease,transform .12s ease}
+.btn,select{border-color:var(--line);box-shadow:var(--lift)}
+.btn{font-weight:600}
+.btn:hover,select:hover{background-color:var(--soft);border-color:var(--bar)}
+.btn:active{transform:translateY(1px) scale(.99)}
+select{appearance:none;padding-right:40px;cursor:pointer;background-repeat:no-repeat;background-position:right 16px center;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%2385869c' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.seg{display:inline-flex;flex-wrap:wrap;gap:2px;padding:4px;background:var(--soft);border-radius:24px}
+.seg button{min-height:38px;padding:6px 16px;border:0;border-radius:999px;background:none;color:var(--muted);font-size:15px;font-weight:600;transition:background-color .2s ease,color .2s ease,box-shadow .2s ease}
+.seg button:hover{color:var(--ink)}
+.seg button[aria-pressed=true]{background:var(--accent);color:var(--on-accent);box-shadow:var(--glow)}
+.btn.small{min-height:36px;padding:5px 14px}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);padding-inline:32px;box-shadow:var(--glow)}
+.btn.primary:hover{background:var(--accent);filter:brightness(1.12)}
+.btn:disabled{opacity:.5;cursor:default;transform:none}
+select{max-width:100%;text-overflow:ellipsis}
+input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--accent)}
+input[type=search]{width:100%;margin:0 0 16px}
+summary{cursor:pointer}
+.actions{margin:28px 0}
+.notice{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:14px 18px;margin-bottom:24px;background:var(--soft);border-radius:24px}
+.notice>span{flex:1 1 260px}
+.inline{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0}
+.inline input{flex:1 1 240px;min-width:0}
+
+/* lists of rows */
+.rows{margin:16px 0;border:1px solid var(--line);border-radius:20px;overflow:hidden}
+.rows>:last-child,.rows>:last-child>.row{border-bottom:0}
+.row{display:flex;align-items:center;gap:18px;width:100%;padding:16px 20px;border:0;border-bottom:1px solid var(--line);background:none;color:var(--ink);text-align:left;text-decoration:none;transition:background-color .2s ease}
+a.row:hover,button.row:hover,label.row:hover,.row[aria-expanded=true]{background:var(--soft)}
+.row:focus-visible{outline-offset:-3px}
+label.row{cursor:pointer}
+.row.off{color:var(--muted);cursor:default}
+.row b,.row small{display:block}
+.row b{font-weight:600}
+.row-wrap{display:flex;align-items:center}
+.row-wrap>.link{margin-right:20px}
+.empty{padding:16px 20px;margin:0}
+.date{width:100px;flex:none}
+.tag{padding:2px 12px;border-radius:99px;background:var(--soft);font-size:14px;white-space:nowrap}
+.row:hover .tag:not(.good,.bad),.row[aria-expanded=true] .tag:not(.good,.bad){background:var(--line)}
+.tag.good{background:var(--good-bg)}
+.tag.bad{background:var(--bad-bg)}
+.arrow{width:14px;text-align:center;font-size:20px;line-height:1;color:var(--muted)}
+.todo,.list{list-style:none;margin:0;padding:0}
+.todo li,.list li{display:flex;gap:2px 18px;padding:14px 0;border-bottom:1px solid var(--line)}
+.todo li:first-child{border-top:1px solid var(--line)}
+.list li{flex-wrap:wrap;padding:11px 0}
+.list .grow{flex-basis:280px}
+
+/* results */
+h3{font-size:16px;font-weight:600;line-height:1.35;margin:0}
+.update{display:flex;align-items:center;gap:14px}
+.controls{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;margin:20px 0}
+.tiles.n6,.tiles.n5,.tiles.n3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.tiles.n2,.tiles.n1{grid-template-columns:repeat(2,minmax(0,1fr))}
+.name{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.name .tag{padding-inline:10px;font-size:13px}
+.tile:hover .tag:not(.good,.bad),.tile[aria-pressed=true] .tag:not(.good,.bad){background:var(--line)}
+.tile b{margin-top:auto}
+.graphs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin:20px 0}
+figure{min-width:0;margin:0;padding:22px 24px;border:1px solid var(--line);border-radius:20px}
+figcaption{margin-bottom:18px}
+#report .head p{margin:0;flex-basis:240px}
+.hbars{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:14px}
+.hbars li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px}
+.hname{min-width:0;overflow-wrap:anywhere}
+.hval b{font-weight:600}
+.track{flex:0 0 100%;height:12px;border-radius:0 4px 4px 0;background:var(--soft)}
+.track i{display:block;height:100%;min-width:2px;background:var(--accent);border-radius:0 4px 4px 0;transition:opacity .2s ease}
+.hbars li:hover .track i{opacity:.8}
+.plot{position:relative;padding-top:24px}
+.plot .top{position:absolute;top:-2px;left:0}
+.plot .chart{position:relative;border-top:1px solid var(--line)}
+.chart svg{position:absolute;left:0;top:0;width:100%;height:calc(100% - 28px);overflow:visible;pointer-events:none;z-index:1}
+.chart path{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.line .bar i{position:absolute;left:50%;width:10px;height:10px;margin:0 0 -5px -5px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--bg);z-index:2}
+.line.many .bar i{width:6px;height:6px;margin:0 0 -3px -3px}
+.line .bar[aria-pressed=true] i{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--accent)}
+.scroll{overflow-x:auto;margin-top:12px}
+.numbers table{max-width:none}
+.numbers th,.numbers td{padding-right:18px;font-variant-numeric:tabular-nums}
+.numbers td{white-space:nowrap}
+.numbers tbody th{min-width:160px}
+
+/* activity */
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0 24px}
+.tile{display:flex;flex-direction:column;padding:16px 20px;background:var(--bg);border:1px solid var(--line);border-radius:20px;text-align:left;transition:background-color .2s ease,border-color .2s ease,box-shadow .2s ease}
+.tile:hover{border-color:var(--bar);box-shadow:var(--lift)}
+.tile b{font-size:36px;font-weight:300;line-height:1.25}
+.tile[aria-pressed=true]{background:var(--soft);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.tile[aria-pressed=true] b{color:var(--accent)}
+.chart-title{margin-bottom:12px}
+.chart{display:flex;height:220px;padding-bottom:28px}
+.bar{position:relative;flex:1;min-width:0;display:flex;align-items:flex-end;padding:0 1px;background:none;border:0;border-bottom:1px solid var(--control)}
+.bar i{width:100%;max-width:24px;margin:0 auto;background:var(--bar);border-radius:3px 3px 0 0}
+.bar:hover,.bar[aria-pressed=true]{background:var(--soft)}
+.bar[aria-pressed=true]{box-shadow:0 2px 0 var(--accent)}
+.bar[aria-pressed=true] i{background:var(--accent)}
+.bar small{position:absolute;left:0;bottom:-27px;white-space:nowrap;color:var(--muted)}
+.day{margin-top:16px}
+.day b{font-weight:600}
+
+/* before and after */
+.detail{padding:20px 20px 24px;border-bottom:1px solid var(--line)}
+table{width:100%;max-width:600px;border-collapse:collapse;margin:0 0 16px}
+th,td{padding:10px 12px 10px 0;border-bottom:1px solid var(--line);text-align:left;font-weight:400}
+thead th{color:var(--muted)}
+tbody td{font-weight:600}
+
+dialog{width:min(540px,calc(100vw - 32px));max-height:calc(100vh - 64px);padding:28px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:14px;box-shadow:0 20px 60px rgba(15,14,50,.3)}
+dialog::backdrop{background:rgba(15,14,50,.5)}
+dt{font-weight:600}
+dd{margin:0 0 12px;color:var(--muted)}
+
+/* elegant finish: a tinted page with white cards on it, a softly lit band, small-caps labels and serif figures */
+:root{--page:#f7f7fc;--card:#fff;--hair:rgba(73,70,224,.12);--shadow:0 1px 2px rgba(20,18,80,.04),0 10px 30px -8px rgba(40,38,150,.12);--shadow-hi:0 2px 4px rgba(20,18,80,.05),0 18px 40px -10px rgba(40,38,150,.22);--fill:linear-gradient(180deg,#6e6bf2,#4946e0);--fill-soft:linear-gradient(180deg,#d3d1ff,#b3b1ff)}
+[data-theme="dark"]{--page:#141422;--card:#1d1d2f;--hair:rgba(185,184,255,.14);--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px -8px rgba(0,0,0,.5);--shadow-hi:0 2px 4px rgba(0,0,0,.4),0 18px 40px -10px rgba(0,0,0,.6);--fill:linear-gradient(180deg,#d0cfff,#b9b8ff);--fill-soft:linear-gradient(180deg,#7d7ae0,#6c69cf)}
+body{background:var(--page)}
+.topbar,.band{background-color:var(--band);background-image:radial-gradient(900px 340px at 88% -20%,rgba(255,255,255,.2),transparent 60%),radial-gradient(rgba(255,255,255,.09) 1px,transparent 1.2px),linear-gradient(165deg,rgba(20,18,110,.28),transparent 55%);background-size:auto,22px 22px,auto;background-attachment:fixed}
+.band{box-shadow:inset 0 -1px 0 rgba(255,255,255,.12)}
+.logo{display:inline-flex;align-items:center;gap:10px}
+.logo::before{content:"";width:12px;height:12px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 4px rgba(255,255,255,.16)}
+#answer{border-top-color:rgba(255,255,255,.16)}
+#answer h2{font-size:12px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.78)}
+.big{letter-spacing:-.01em}
+.body section>h2,.body section>.head h2{position:relative;padding-top:14px}
+.body section>h2::before,.body section>.head h2::before{content:"";position:absolute;top:0;left:0;width:28px;height:2px;border-radius:2px;background:var(--accent)}
+.rows,figure,.tile,.notice{background:var(--card);border-color:var(--hair);box-shadow:var(--shadow)}
+.notice{border:1px solid var(--hair)}
+.row{border-bottom-color:var(--line)}
+.tile{padding:18px 20px 16px;border-radius:18px;transition:background-color .2s ease,border-color .2s ease,box-shadow .25s ease,transform .25s ease}
+.tile:hover{border-color:var(--hair);box-shadow:var(--shadow-hi);transform:translateY(-2px)}
+.tile>span:first-child,.tile .name{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.tile .name .tag{letter-spacing:0;text-transform:none}
+.tile b{font-family:var(--serif);font-weight:400;font-size:38px;line-height:1.2;margin:10px 0 2px}
+.tile[aria-pressed=true]{background:var(--card);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),var(--shadow-hi)}
+figure{border-radius:20px}
+figcaption h3{font-family:var(--serif);font-weight:400;font-size:19px}
+.track{height:10px;border-radius:99px}
+.track i{background:var(--fill);border-radius:99px}
+.bar i{background:var(--fill-soft);border-radius:4px 4px 0 0}
+.bar[aria-pressed=true] i{background:var(--fill)}
+.bar{border-bottom-color:var(--line)}
+.bar:hover,.bar[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+.seg{background:var(--card);border:1px solid var(--hair);box-shadow:var(--shadow)}
+.btn,select{background-color:var(--card)}
+.todo li:first-child{border-top-color:var(--hair)}
+.tag{font-size:13px;font-weight:600}
+.detail{background:color-mix(in srgb,var(--accent) 4%,var(--card))}
+dialog{background:var(--card);border-radius:20px}
+
+/* ---- Matches the download page: its colours, plain labels,
+   soft tinted buttons and a quiet segmented switch. ---- */
+:root{--sans:"Segoe UI",-apple-system,system-ui,sans-serif;--accent:#2e2dbf;--band:#2e2dbf;--bar:#c9cbf6;--soft:#f5f6fd;--line:#e4e7f2;--control:#cdd2e3;--ink:#020817;--muted:#526075;--page:#fff;--card:#fff;--hair:#e4e7f2;--accent-soft:#eef0ff;--accent-ring:#c9cbf6;--fill:#2e2dbf;--fill-soft:#c9cbf6;--shadow:0 1px 2px rgba(2,8,23,.04),0 8px 24px rgba(46,45,191,.06);--shadow-hi:0 2px 6px rgba(2,8,23,.05),0 16px 36px rgba(46,45,191,.1)}
+[data-theme="dark"]{--bg:#050816;--page:#050816;--card:#0b1024;--soft:#11183a;--ink:#f1f5ff;--muted:#97a1bd;--line:rgba(165,180,252,.14);--hair:rgba(165,180,252,.14);--control:rgba(165,180,252,.28);--accent:#a5b4fc;--on-accent:#050816;--bar:#4f46e5;--accent-soft:rgba(99,102,241,.16);--accent-ring:rgba(129,140,248,.45);--fill:#a5b4fc;--fill-soft:#4f46e5;--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 28px rgba(0,0,0,.35);--shadow-hi:0 2px 6px rgba(0,0,0,.45),0 18px 40px rgba(0,0,0,.5)}
+body{font-family:var(--sans);background:var(--page)}
+h1,h2,h3,.big,.logo,.tile b,figcaption h3{font-family:var(--sans);letter-spacing:-.03em}
+h1,h2,.big{font-weight:700}
+h1{font-size:clamp(30px,4vw,44px)}
+h2{font-size:28px}
+h3,figcaption h3{font-size:18px;font-weight:700;letter-spacing:-.01em}
+.big{font-size:clamp(28px,4vw,40px)}
+/* white top instead of the indigo band */
+.topbar,.band{background:var(--page);background-image:none;color:var(--ink);box-shadow:none}
+.topbar{border-bottom:1px solid var(--line)}
+.logo{color:var(--ink);font-weight:800;font-size:22px;letter-spacing:-.02em}
+.logo::before{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-soft)}
+.topbar .link,.band a{color:var(--accent)}
+.band p,.band .head-info,.band p.big{color:var(--ink)}
+.band .head-info,.band p:not(.big){color:var(--muted)}
+.topbar :focus-visible,.band :focus-visible{outline-color:var(--accent)}
+.band .btn,.band select{background-color:var(--card);border-color:var(--control);color:var(--ink)}
+.band .btn:hover,.band select:hover{background-color:var(--soft);border-color:var(--accent-ring)}
+.band select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23526075' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.band .in{padding-top:36px;padding-bottom:40px}
+#answer{border-top:1px solid var(--line)}
+#answer h2{font:600 15px var(--sans);letter-spacing:0;text-transform:none;color:var(--accent)}
+/* section titles: no short line above them */
+.body section>h2,.body section>.head h2{padding-top:0}
+.body section>h2::before,.body section>.head h2::before{display:none}
+/* plain labels, not spaced capitals */
+.tile>span:first-child,.tile .name{font-size:14px;font-weight:600;letter-spacing:0;text-transform:none;color:var(--muted)}
+.tile b{font-weight:700;font-size:34px;letter-spacing:-.03em}
+.tile{border-radius:16px}
+.tile:hover{transform:none}
+.rows,figure{border-radius:16px}
+/* buttons: soft tint, 12px corners, no glow */
+.btn,select,input:not([type=checkbox]){border-radius:12px;box-shadow:none}
+.btn.primary{background:var(--accent-soft);border-color:transparent;color:var(--accent);box-shadow:none}
+.btn.primary:hover{background:var(--accent-ring);filter:none}
+/* switches: quiet grey bar, the chosen option on white */
+.seg{background:var(--soft);border:0;border-radius:12px;padding:4px;box-shadow:none}
+.seg button{border-radius:9px;font-weight:600}
+.seg button[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 1px 3px rgba(2,8,23,.12)}
+[data-theme="dark"] .seg button[aria-pressed=true]{background:#18204a}
+.tag{font-weight:600}
+
+/* dark blue top bar with round icon buttons */
+.topbar{background:#1f1e9c;border-bottom:0;color:#fff}
+[data-theme="dark"] .topbar{background:#11183a}
+.topbar .in{gap:10px;padding-top:14px;padding-bottom:14px}
+.topbar .logo{color:#fff}
+.topbar .logo::before{border-color:#fff;box-shadow:0 0 0 4px rgba(255,255,255,.18)}
+.topbar :focus-visible{outline-color:#fff}
+.round{display:inline-grid;place-items:center;width:40px;height:40px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.08);color:#fff;font:700 17px var(--sans);transition:background-color .2s ease,border-color .2s ease}
+.round:hover{background:rgba(255,255,255,.2);border-color:#fff}
+.round svg{width:19px;height:19px}
+[data-theme="dark"] #theme-btn .moon,:root:not([data-theme="dark"]) #theme-btn .sun{display:none}
+/* Text: Georgia headings and numbers, Segoe for everything else */
+html body{font-family:"Segoe UI",-apple-system,system-ui,sans-serif}
+html h1,html h2,html .big,html .logo,html .tile b,html figcaption h3,html h3{font-family:Georgia,"Times New Roman",serif;font-weight:400;letter-spacing:0}
+html h3,html figcaption h3{font-weight:500}
+html .btn,html .seg button,html .tag,html .tile>span:first-child,html .tile .name,html #answer h2,html .row b,html tbody td,html .hval b,html .day b{font-weight:600}
+html button,html select,html input{font-family:inherit}
+html .logo{font-weight:700}
+/* "Test a change" */
+.progress{height:12px;margin:18px 0 14px;border-radius:99px;background:var(--accent-soft);overflow:hidden}
+.progress i{display:block;height:100%;border-radius:99px;background:var(--accent);transition:width .3s ease}
+.added{font-size:17px}
+.tasks{columns:2;column-gap:40px;margin:16px 0 0;padding-left:24px}
+.tasks li{padding:6px 0 6px 4px;break-inside:avoid}
+.duo .head{margin-bottom:10px}
+.key{display:flex;flex-wrap:wrap;gap:4px 20px;margin-bottom:18px;font-size:14px}
+.key span{display:inline-flex;align-items:center;gap:8px}
+.key i{width:12px;height:12px;border-radius:3px;background:var(--fill-soft)}
+.key i.on{background:var(--fill)}
+.duo .chart{height:210px}
+.duo .bar{justify-content:center;gap:2px}
+.duo .bar i,.duo .bar[aria-pressed=true] i{margin:0;max-width:20px;background:var(--fill-soft)}
+.duo .bar i.on,.duo .bar[aria-pressed=true] i.on{background:var(--fill)}
+.duo .bar[aria-pressed=true]{background:var(--accent-soft)}
+.duo .bar small{left:0;right:0;text-align:center}
+.duo .day{margin-bottom:0}
+.sums{margin-top:24px}
+.share-card{padding:28px;margin-bottom:16px;border-radius:16px;background:#1f1e9c;color:#fff}
+.share-card .logo{color:#fff}
+.share-card .logo::before{border-color:#fff;box-shadow:0 0 0 4px rgba(255,255,255,.18)}
+.share-card .big{margin:24px 0 4px;font-size:44px}
+.demo-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:56px;padding-top:20px;border-top:1px dashed var(--control)}
+@media (max-width:640px){
+  .in{padding-inline:18px}
+  .tiles,.tiles.n6,.tiles.n5,.tiles.n3{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tile{padding:14px 16px}
+  .graphs{grid-template-columns:minmax(0,1fr)}
+  figure{padding:18px}
+  .seg button{padding-inline:13px}
+  .tile b{font-size:30px}
+  .topbar,.band{background-attachment:scroll}
+  .row{padding:14px 16px}
+  .tasks{columns:1}
+  .row.past{flex-wrap:wrap;gap:4px 12px}
+  .row.past .date{width:auto;flex:1}
+  .row.past .grow{order:1;flex-basis:100%}
+  button.row{flex-wrap:wrap;gap:6px 12px}
+  button.row .date{width:auto;flex:1}
+  button.row .grow{order:1;flex-basis:100%}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+@media print{
+  :root,[data-theme]{color-scheme:light;--page:#fff;--card:#fff;--shadow:none;--shadow-hi:none;--bg:#fff;--soft:#fff;--ink:#000;--muted:#444;--line:#ccc;--accent:#4946e0;--bar:#b3b1ff;--good:#17693b;--bad:#a72a1e;--band:#fff}
+  .topbar,.no-print{display:none!important}
+  .band,.band p,.band p.big,.band .head-info,#answer h2,.band select{color:#000}
+  .band .in{padding-top:0;padding-bottom:0}
+  .band{background:none;box-shadow:none}
+  #answer h2{color:#444}
+  .tile{transform:none}
+  .band select{border:0;background:none;padding:0}
+  .bar i,.track i{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  .body section{break-inside:avoid}
+  .body #changes{break-inside:auto}
+}
+/* This page only */
+#main:focus-visible{outline:0} /* focused by script after each step, not a control */
+.topbar .back{color:#fff;font-size:15px;text-underline-offset:4px}
+.strip{margin:0;padding:9px 16px;background:var(--accent-soft);color:var(--ink);font-size:14px;text-align:center}
+</style>
+</head>
+<body>
+<header class="topbar"><div class="in">
+  <a class="logo back-link" href="index.html">VCA</a>
+  <a class="back back-link" href="index.html">← Back</a>
+  <button id="theme-btn" class="round" type="button"><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg></button>
+</div></header>
+<p class="strip">An early design with example numbers. Not in VCA yet.</p>
+<main id="main" tabindex="-1"></main>
+<script>
+/* "Test a change": a clickable design preview. Everything here is example data. It reads nothing and runs no AI tool.
+   Quick test: the same small tasks, run without and with the change, so only the change differs.
+   The look is a copy of the VCA app's style (app/web/style.css). */
+'use strict';
+const $ = (s, el = document) => el.querySelector(s);
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else el.setAttribute(k, v === true ? '' : String(v));
+  }
+  put(el, ...kids);
+  return el;
+}
+// Replace an element's children, skipping null and false.
+function put(el, ...kids) { el.replaceChildren(...kids.flat(Infinity).filter(k => k != null && k !== false).map(k => k instanceof Node ? k : String(k))); }
+const dt = s => new Date(s + 'T00:00:00Z');
+const iso = d => new Date(d).toISOString().slice(0, 10);
+const fmtD = (s, o) => dt(s).toLocaleDateString('en-GB', Object.assign({timeZone: 'UTC'}, o || {day: 'numeric', month: 'short', year: 'numeric'}));
+const shortD = s => fmtD(s, {day: 'numeric', month: 'short'});
+const localToday = () => { const d = new Date(); return iso(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); };
+const sum = (rows, k) => rows.reduce((s, r) => s + r[k], 0);
+const mount = (band, ...body) => { put($('#main'), h('div', {class: 'band'}, h('div', {class: 'in'}, band)), h('div', {class: 'in body'}, body)); scrollTo(0, 0); };
+
+const TD_CHANGE = {name: 'Ask AI to plan before coding'};
+const TD_TASKS = ['Fix the empty cart message', 'Add a phone number check', 'Speed up product search', 'Rename the sale banner', 'Add a sort by price option',
+  'Fix the wrong tax on refunds', 'Save the cart between visits', 'Show stock on each product', 'Add a test for discounts'];
+const TD_RUNS = TD_TASKS.length * 2;
+const TD_MIN = 10; // a gap under 10% is too small to act on, however steady it is
+const TD_WATCH = 20; // sessions needed when only watching
+// One goal per test. `without` and `with` hold one number per task, in the order above.
+const TD_GOALS = {
+  cost: {name: 'Cheaper', what: 'AI cost', show: v => '$' + v.toFixed(2), less: 'cheaper',
+    without: [.06, .05, .17, .04, .13, .09, .21, .07, .16],
+    with: {better: [.04, .04, .10, .03, .09, .09, .12, .05, .10], worse: [.08, .06, .24, .05, .14, .12, .27, .10, .19], same: [.07, .05, .18, .04, .14, .08, .21, .06, .16], small: [.06, .05, .18, .04, .14, .10, .22, .08, .17]}},
+  time: {name: 'Faster', what: 'Time', show: v => v < 60 ? v + ' sec' : (v / 60).toFixed(1) + ' min', less: 'faster',
+    without: [11, 9, 28, 8, 20, 14, 34, 10, 22],
+    with: {better: [8, 7, 17, 6, 13, 13, 22, 8, 14], worse: [14, 12, 35, 9, 27, 17, 45, 13, 29], same: [10, 10, 27, 9, 19, 15, 32, 11, 23], small: [12, 9, 29, 9, 21, 15, 35, 11, 23]}},
+};
+const TD_RIGHT = {without: 8, better: 9, worse: 7, same: 8, small: 8}; // tasks that passed the project's tests
+const TD_PAST = [
+  {date: '2026-11-24', name: 'Add rules for writing tests', result: 'Helped', next: 'Kept'},
+  {date: '2026-11-05', name: 'Make AGENTS.md shorter', result: 'Not sure', next: 'Kept'},
+  {date: '2026-10-19', name: 'Add a code review skill', result: 'Didn’t help', next: 'Undone'},
+];
+const TD_TONE = {Helped: 'good', 'Didn’t help': 'bad'};
+const TD_START = {goal: 'cost', runs: 0, outcome: 'better', saved: null};
+const TD = {...TD_START};
+
+const tdGo = step => { const to = '#' + (step || 'start'); if (location.hash === to) route(); else location.hash = to; };
+const tdBtn = (text, onclick, main, id) => h('button', {class: 'btn' + (main ? ' primary' : ''), type: 'button', id, onclick}, text);
+const tdSmall = (text, onclick, id) => h('button', {class: 'btn small', type: 'button', id, onclick}, text);
+
+// How likely a gap this size is by luck alone: flip each task's result every possible way and
+// count how often the total gap is at least as big (an exact paired sign-flip test).
+function tdLuck(without, withIt) {
+  const d = without.map((v, i) => Math.log(withIt[i] / v)), seen = Math.abs(sum(d.map(v => ({v})), 'v'));
+  let big = 0;
+  for (let m = 0; m < 1 << d.length; m++) if (Math.abs(d.reduce((s, v, i) => s + (m >> i & 1 ? v : -v), 0)) >= seen - 1e-9) big++;
+  return big / (1 << d.length);
+}
+// Worked out from the example numbers, so the words always match the graph.
+function tdResult() {
+  const g = TD_GOALS[TD.goal], after = g.with[TD.outcome], total = a => a.reduce((s, v) => s + v, 0);
+  const a = total(g.without), b = total(after), change = Math.round((b - a) / a * 100), luck = tdLuck(g.without, after);
+  return {g, after, a, b, change, luck, verdict: luck > .1 || Math.abs(change) < TD_MIN ? 'Not sure' : change < 0 ? 'Helped' : 'Didn’t help'};
+}
+
+function viewTestDemo(step) {
+  const steps = {setup: tdSetup, run: tdRun, watch: tdWatching, result: tdShowResult, done: tdDone};
+  if (step === 'done' && !TD.saved) step = 'result';
+  if (step === 'result' && TD.runs < TD_RUNS) step = 'run';
+  const {band, body, demo} = (steps[step] || tdFound)();
+  mount([h('div', {class: 'head'}, h('h1', {}, 'my-shop'), h('span', {class: 'tag'}, 'Example data')), h('section', {id: 'answer'}, band)],
+    body, tdHistory(step), h('div', {class: 'demo-bar'}, h('span', {class: 'muted'}, 'For this demo'), demo,
+      h('button', {class: 'link', type: 'button', onclick: () => { Object.assign(TD, TD_START); tdGo(); }}, 'Start over')));
+  $('#main').focus({preventScroll: true});
+}
+// Redraw the same step and give the keyboard back to the control that was used.
+function tdRedraw(step, id) {
+  const y = scrollY;
+  viewTestDemo(step);
+  scrollTo(0, y);
+  const el = document.getElementById(id);
+  if (el) el.focus({preventScroll: true});
+}
+
+// 1. VCA noticed a change
+function tdFound() {
+  return {
+    band: [h('h2', {}, 'You changed CLAUDE.md today'), h('p', {class: 'big'}, 'Did it help?'),
+      h('p', {}, 'Run the same small tasks with and without the change.'),
+      h('div', {class: 'inline'}, tdBtn('Quick test', () => tdGo('setup'), true), h('button', {class: 'link', type: 'button', onclick: () => tdGo('watch')}, 'Or watch over time'))],
+    body: h('section', {}, h('h2', {}, 'What changed'),
+      h('div', {class: 'rows'}, h('p', {class: 'empty added'}, h('span', {class: 'good', 'aria-label': 'Added'}, '+ '), 'Write a short plan before you change any code.'))),
+  };
+}
+
+// 2. What will run, and what it costs, before anything starts
+function tdSetup() {
+  const both = k => 2 * TD_GOALS[k].without.reduce((s, v) => s + v, 0);
+  return {
+    band: [h('h2', {}, 'Quick test'), h('p', {class: 'big'}, TD_TASKS.length + ' tasks, run twice'),
+      h('p', {}, 'About $' + Math.round(both('cost')) + ' of AI use and ' + Math.round(both('time') / 60) + ' minutes. It runs in a copy, so your files stay as they are.'),
+      h('div', {class: 'inline'}, tdBtn('Start test', () => { TD.runs = 0; tdGo('run'); }, true), tdBtn('Back', () => tdGo()))],
+    body: [h('section', {}, h('h2', {}, 'What should get better?'),
+      h('div', {class: 'seg', role: 'group', 'aria-label': 'Goal'}, Object.entries(TD_GOALS).map(([k, g]) =>
+        h('button', {type: 'button', id: 'goal-' + k, 'aria-pressed': String(TD.goal === k), onclick: () => { TD.goal = k; tdRedraw('setup', 'goal-' + k); }}, g.name)))),
+    h('section', {}, h('h2', {}, 'Tasks'), h('p', {class: 'muted'}, 'Picked from work you already finished, so your tests can check the answers.'),
+      h('ol', {class: 'tasks'}, TD_TASKS.map(t => h('li', {}, t))))],
+  };
+}
+
+// 3. Running
+function tdRun() {
+  const n = TD.runs, ready = n >= TD_RUNS;
+  const add = k => () => { TD.runs = Math.min(TD_RUNS, TD.runs + k); tdRedraw('run', TD.runs >= TD_RUNS ? 'see' : 'add'); };
+  return {
+    band: [h('h2', {}, 'Testing “' + TD_CHANGE.name + '”'), h('p', {class: 'big', role: 'status'}, ready ? 'Your result is ready' : n + ' of ' + TD_RUNS + ' runs done'),
+      tdBar(n, TD_RUNS, 'Runs done'),
+      ready ? null : h('p', {}, 'Now: ' + TD_TASKS[n >> 1] + ', ' + (n % 2 ? 'with' : 'without') + ' the change.'),
+      h('div', {class: 'inline'}, ready ? tdBtn('See result', () => tdGo('result'), true, 'see') : tdBtn('Stop test', () => { TD.runs = 0; tdGo(); }))],
+    demo: ready ? null : [tdSmall('Finish a run', add(1), 'add'), tdSmall('Skip to the end', add(TD_RUNS))],
+  };
+}
+const tdBar = (n, of, label) => h('div', {class: 'progress', role: 'progressbar', 'aria-label': label, 'aria-valuemin': 0, 'aria-valuemax': of, 'aria-valuenow': n}, h('i', {style: 'width:' + n / of * 100 + '%'}));
+
+// The slower way: free, but it needs many sessions and only sees big changes
+function tdWatching() {
+  const n = 8;
+  return {
+    band: [h('h2', {}, 'Watching “' + TD_CHANGE.name + '”'), h('p', {class: 'big'}, n + ' of ' + TD_WATCH + ' sessions done'), tdBar(n, TD_WATCH, 'Sessions done'),
+      h('p', {}, 'About 5 weeks to go. Don’t change your AI setup until then.'),
+      h('div', {class: 'inline'}, tdBtn('Run a quick test instead', () => tdGo('setup'), true), tdBtn('Back', () => tdGo()))],
+    body: h('section', {}, h('h2', {}, 'Good to know'), h('ul', {class: 'todo'}, h('li', {}, 'Free: it uses your normal work'), h('li', {}, 'Compares AI cost per message'), h('li', {}, 'Only spots big changes'))),
+  };
+}
+
+// 4. Keep it or undo it
+function tdShowResult() {
+  const {g, a, b, change, luck, verdict} = tdResult(), right = TD_RIGHT[TD.outcome];
+  const save = next => { TD.saved = {date: localToday(), name: TD_CHANGE.name, result: verdict, next}; tdGo('done'); };
+  return {
+    band: [h('h2', {}, 'Result for “' + TD_CHANGE.name + '”'), h('p', {class: 'big'}, {Helped: 'Keep it', 'Didn’t help': 'Undo it', 'Not sure': 'No clear difference'}[verdict]),
+      h('p', {}, verdict === 'Not sure' ? (luck > .1 ? 'The gap could be luck.' : 'The gap is only ' + Math.abs(change) + '%, too small to matter.') + ' Keep the change if you like it.'
+        : g.what + ' for the same ' + TD_TASKS.length + ' tasks went from ' + g.show(a) + ' to ' + g.show(b) + '.'),
+      h('div', {class: 'inline'}, tdBtn('Keep it', () => save('Kept'), verdict !== 'Didn’t help'), tdBtn('Undo it', () => save('Undone'), verdict === 'Didn’t help'),
+        verdict === 'Helped' ? h('button', {class: 'link', type: 'button', onclick: tdShare}, 'Share result') : null)],
+    body: h('section', {}, tdChart(), h('table', {class: 'sums'}, h('thead', {}, h('tr', {}, h('td', {}), h('th', {scope: 'col'}, 'Without'), h('th', {scope: 'col'}, 'With'))),
+      h('tbody', {}, h('tr', {}, h('th', {scope: 'row'}, g.what + ', all tasks'), h('td', {}, g.show(a)), h('td', {}, g.show(b))),
+        h('tr', {}, h('th', {scope: 'row'}, 'Tasks done right'), h('td', {}, TD_RIGHT.without + ' of ' + TD_TASKS.length), h('td', {}, right + ' of ' + TD_TASKS.length)))),
+      h('p', {class: 'muted'}, 'Chance that a gap like this is luck: ' + (luck < .01 ? 'under 1%' : Math.round(luck * 100) + '%') + '. These are ' + TD_TASKS.length + ' small tasks, so bigger work may differ.')),
+    demo: h('div', {class: 'seg', role: 'group', 'aria-label': 'Example result'}, [['better', 'Helped'], ['worse', 'Didn’t help'], ['same', 'Not sure'], ['small', 'Too small']].map(([k, t]) =>
+      h('button', {type: 'button', id: 'out-' + k, 'aria-pressed': String(TD.outcome === k), onclick: () => { TD.outcome = k; tdRedraw('result', 'out-' + k); }}, t))),
+  };
+}
+function tdChart() {
+  const {g, after, change, verdict} = tdResult(), top = Math.max(...g.without, ...after);
+  const text = i => TD_TASKS[i] + ': ' + g.show(g.without[i]) + ' without, ' + g.show(after[i]) + ' with.';
+  const note = h('p', {class: 'day', role: 'status'}, 'Click a task to see it.');
+  return h('figure', {class: 'duo'}, h('figcaption', {class: 'head'}, h('h3', {}, g.what + ' per task'),
+    h('span', {class: 'tag ' + (TD_TONE[verdict] || '')}, verdict === 'Not sure' ? 'No clear difference' : Math.abs(change) + '% ' + (change < 0 ? 'lower' : 'higher'))),
+  h('p', {class: 'key'}, h('span', {}, h('i', {}), 'Without the change'), h('span', {}, h('i', {class: 'on'}), 'With the change')),
+  h('div', {class: 'chart'}, TD_TASKS.map((t, i) => h('button', {class: 'bar', type: 'button', 'aria-label': text(i), 'aria-pressed': 'false', title: text(i), onclick: e => {
+    document.querySelectorAll('.duo .bar').forEach(b => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
+    put(note, text(i));
+  }}, h('i', {style: 'height:' + g.without[i] / top * 100 + '%'}), h('i', {class: 'on', style: 'height:' + after[i] / top * 100 + '%'}), h('small', {}, i + 1)))), note);
+}
+
+// A card with no project name, file or code on it.
+function tdShare() {
+  const {g, change} = tdResult(), gain = Math.abs(change) + '% ' + g.less;
+  const line = 'I changed my AI setup: ' + gain + ' on the same ' + TD_TASKS.length + ' tasks. Tested with VCA. (Example data)';
+  const status = h('p', {class: 'muted', role: 'status'}, 'Your project name and code are not on the card.');
+  const box = h('dialog', {'aria-labelledby': 'share-title'}, h('h2', {id: 'share-title'}, 'Share result'),
+    h('div', {class: 'share-card'}, h('span', {class: 'logo'}, 'VCA'), h('p', {class: 'big'}, gain), h('p', {}, 'after I changed my AI setup'),
+      h('small', {}, 'Same ' + TD_TASKS.length + ' tasks, with and without the change. Example data.')), status,
+    h('form', {method: 'dialog', class: 'inline'}, h('button', {class: 'btn primary', type: 'button', onclick: async () => {
+      let ok = true;
+      try { await navigator.clipboard.writeText(line); }
+      catch { // some browsers block the clipboard; copy from a selected text box instead
+        const t = h('textarea', {'aria-hidden': 'true', style: 'position:fixed;opacity:0'}, line), back = document.activeElement;
+        box.append(t); t.select();
+        ok = document.execCommand('copy');
+        t.remove(); back.focus();
+      }
+      put(status, ok ? 'Copied.' : 'Couldn’t copy. Select this text instead: ' + line);
+    }}, 'Copy text'), h('button', {class: 'btn'}, 'Close')));
+  box.addEventListener('close', () => box.remove());
+  $('#main').append(box);
+  box.showModal();
+}
+
+// 5. Saved, with the next step
+function tdDone() {
+  const s = TD.saved, undo = s.next === 'Undone';
+  return {
+    band: [h('h2', {}, s.name), h('p', {class: 'big'}, undo ? 'Undo this change' : 'Change kept'),
+      undo ? [h('p', {}, 'VCA never edits your project. Run this yourself:'), h('p', {}, h('code', {}, 'git revert 4f2c9ab'))]
+        : h('p', {}, 'Next time you change your AI setup, VCA will offer a test.')],
+    body: s.result === 'Helped' && !undo ? h('div', {class: 'notice'}, h('span', {}, 'Worked for you? Test it with your team.'),
+      h('a', {href: 'https://www.paceflow.io/', target: '_blank', rel: 'noopener'}, 'See Paceflow')) : null,
+  };
+}
+
+function tdHistory(step) {
+  const rows = step === 'done' ? [TD.saved, ...TD_PAST] : TD_PAST;
+  return h('section', {}, h('h2', {}, 'Past tests'), h('div', {class: 'rows'}, rows.map(r => h('div', {class: 'row past'},
+    h('span', {class: 'date muted'}, shortD(r.date)), h('span', {class: 'grow'}, r.name), h('span', {class: 'muted'}, r.next),
+    h('span', {class: 'tag ' + (TD_TONE[r.result] || '')}, r.result)))));
+}
+
+// ------------------------------------------------------------------ page
+function route() { viewTestDemo(location.hash.slice(1)); }
+const framed = parent !== window; // opened from the VCA page, which shows this page over itself
+document.querySelectorAll('.back-link').forEach(a => a.addEventListener('click', e => {
+  if (framed) { e.preventDefault(); parent.postMessage({vcaDemo: 'close'}, '*'); }
+}));
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  const label = t === 'dark' ? 'Light mode' : 'Dark mode';
+  $('#theme-btn').setAttribute('aria-label', label); $('#theme-btn').title = label;
+}
+$('#theme-btn').addEventListener('click', () => {
+  const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  setTheme(t);
+  if (framed) parent.postMessage({vcaDemo: t}, '*');
+  else try { localStorage.setItem('vca-site-theme', t); } catch { /* private mode */ }
+});
+setTheme(document.documentElement.dataset.theme);
+addEventListener('hashchange', route);
+route();
+</script>
+</body>
+</html>
