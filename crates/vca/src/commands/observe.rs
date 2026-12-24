@@ -459,6 +459,33 @@ pub fn lifecycle_text(s: &lifecycle::Summary, rows: Option<&[lifecycle::GoalLife
     if !s.not_survived_reasons.is_empty() {
         let _ = writeln!(out, "Not survived: {}", counts(&s.not_survived_reasons));
     }
+    let cy = &s.overall.cycle;
+    let stage = |st: &lifecycle::StageStats| {
+        format!(
+            "{:>6} {:>6} {:>6}",
+            duration(st.median_minutes),
+            duration(st.p75_minutes),
+            st.goals
+        )
+    };
+    let _ = writeln!(out, "\nCycle time       median    p75  goals");
+    let _ = writeln!(
+        out,
+        "  work           {}   agent active {} median · {} p75",
+        stage(&cy.work),
+        duration(cy.work_active.median_minutes),
+        duration(cy.work_active.p75_minutes)
+    );
+    let _ = writeln!(out, "  to commit      {}", stage(&cy.to_commit));
+    let _ = writeln!(out, "  to land        {}", stage(&cy.to_land));
+    let _ = writeln!(out, "  to release     {}", stage(&cy.to_release));
+    let _ = writeln!(
+        out,
+        "  total          {}   ends at release {} · at landing {}",
+        stage(&cy.total),
+        cy.total_to_released,
+        cy.total_to_landed
+    );
     for (title, groups) in [
         ("tool", &s.by_tool),
         ("model", &s.by_model),
@@ -467,7 +494,7 @@ pub fn lifecycle_text(s: &lifecycle::Summary, rows: Option<&[lifecycle::GoalLife
     ] {
         let _ = writeln!(
             out,
-            "\nBy {title:<10}                          Goals  Done  Code Landed Survived     Cost  Per surviving"
+            "\nBy {title:<10}                          Goals  Done  Code Landed Survived     Cost  Per surviving  Cycle p50 (n)"
         );
         for g in groups.iter().take(12) {
             let key: String = if g.key.chars().count() > 40 {
@@ -486,14 +513,16 @@ pub fn lifecycle_text(s: &lifecycle::Summary, rows: Option<&[lifecycle::GoalLife
             };
             let _ = writeln!(
                 out,
-                "  {key:<40} {:>5} {:>5} {:>5} {:>6} {:>8} {:>8} {:>14}",
+                "  {key:<40} {:>5} {:>5} {:>5} {:>6} {:>8} {:>8} {:>14} {:>7} ({})",
                 g.goals,
                 g.done,
                 g.with_code,
                 g.landed,
                 g.survived,
                 usd(g.cost_usd),
-                usd(g.cost_per_surviving_goal)
+                usd(g.cost_per_surviving_goal),
+                duration(g.cycle.total.median_minutes),
+                g.cycle.total.goals
             );
         }
         if groups.len() > 12 {
@@ -546,9 +575,27 @@ pub fn lifecycle_text(s: &lifecycle::Summary, rows: Option<&[lifecycle::GoalLife
                 Some(false) => "not survived",
                 None => "undecided",
             };
+            let cy = &g.cycle;
+            let cycle = if cy.work_minutes.is_some() || cy.total_minutes.is_some() {
+                format!(
+                    " · work {} ({} active) → commit {} → land {} → release {} = {}{}",
+                    duration(cy.work_minutes),
+                    duration(cy.work_active_minutes),
+                    duration(cy.to_commit_minutes),
+                    duration(cy.to_land_minutes),
+                    duration(cy.to_release_minutes),
+                    duration(cy.total_minutes),
+                    cy.total_end
+                        .as_deref()
+                        .map(|e| format!(" to {e}"))
+                        .unwrap_or_default()
+                )
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 out,
-                "{} {} ({}) · {} · {} · {}/{} landed{}{} · {}: {} · {}",
+                "{} {} ({}) · {} · {} · {}/{} landed{}{} · {}: {}{} · {}",
                 &g.goal_id[..g.goal_id.len().min(8)],
                 g.outcome,
                 g.outcome_source,
@@ -578,11 +625,21 @@ pub fn lifecycle_text(s: &lifecycle::Summary, rows: Option<&[lifecycle::GoalLife
                     .unwrap_or_default(),
                 survived,
                 g.survival_reason,
+                cycle,
                 g.title.chars().take(80).collect::<String>()
             );
         }
     }
     out
+}
+/// A stage duration at a glance: minutes under an hour, hours under two days, then days.
+fn duration(minutes: Option<f64>) -> String {
+    match minutes {
+        None => "—".into(),
+        Some(m) if m < 60.0 => format!("{m:.0}m"),
+        Some(m) if m < 48.0 * 60.0 => format!("{:.1}h", m / 60.0),
+        Some(m) => format!("{:.1}d", m / 1440.0),
+    }
 }
 /// Landing is reported next to the goal's state, never in place of it.
 fn code_status(code: &work::CodeOutcome) -> String {

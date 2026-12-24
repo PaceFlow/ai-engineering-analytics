@@ -65,6 +65,71 @@ pub struct GoalLifecycle {
     pub survived_7d: Option<bool>,
     /// Survived the first 30 days after landing; `None` until 30 days have passed.
     pub survived_30d: Option<bool>,
+    /// How long each stage from first prompt to release took.
+    pub cycle: CycleTime,
+}
+
+/// Stage durations in minutes. Each is `None` when either end is missing or
+/// the end comes before the start (clock skew, or a commit made before the
+/// goal was done); a duration is never negative.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct CycleTime {
+    /// First prompt to done (wall time).
+    pub work_minutes: Option<f64>,
+    /// Agent activity inside the work stage, without idle gaps over 30 minutes.
+    pub work_active_minutes: Option<f64>,
+    /// Done (or the first prompt when there is no completion) to the first commit.
+    pub to_commit_minutes: Option<f64>,
+    /// First commit to landed on the mainline: review and merge wait.
+    pub to_land_minutes: Option<f64>,
+    /// Landed to the first release or deployment.
+    pub to_release_minutes: Option<f64>,
+    /// First prompt to release, or to landing when there is no release.
+    pub total_minutes: Option<f64>,
+    /// `released` or `landed`: which end `total_minutes` used.
+    pub total_end: Option<String>,
+}
+
+/// Minutes from `start` to `end`; `None` when either is missing or `end < start`.
+fn span(start: Option<i64>, end: Option<i64>) -> Option<f64> {
+    let (start, end) = (start?, end?);
+    (end >= start).then(|| (end - start) as f64 / 60_000.0)
+}
+
+/// Stage durations from the record's timestamps (ms) and the goal's activity.
+pub fn cycle_time(
+    started: Option<i64>,
+    completed: Option<i64>,
+    first_committed: Option<i64>,
+    landed: Option<i64>,
+    released: Option<i64>,
+    activity: &[(i64, i64)],
+) -> CycleTime {
+    let work_minutes = span(started, completed);
+    let work_active_minutes = work_minutes.and(started.zip(completed)).map(|(from, to)| {
+        super::work::union_minutes(
+            activity
+                .iter()
+                .map(|&(s, e)| (s.max(from), e.min(to)))
+                .collect(),
+        )
+    });
+    let (total_minutes, total_end) = match span(started, released) {
+        Some(m) => (Some(m), Some("released".to_string())),
+        None => match span(started, landed) {
+            Some(m) => (Some(m), Some("landed".to_string())),
+            None => (None, None),
+        },
+    };
+    CycleTime {
+        work_minutes,
+        work_active_minutes,
+        to_commit_minutes: span(completed.or(started), first_committed),
+        to_land_minutes: span(first_committed, landed),
+        to_release_minutes: span(landed, released),
+        total_minutes,
+        total_end,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -458,6 +523,20 @@ pub fn build(w: &WorkItem, facts: &Facts, opts: &Options) -> GoalLifecycle {
         }
         (thirty, _) => thirty.clone(),
     };
+    let cycle = cycle_time(
+        w.started_at,
+        done_at,
+        first_committed_at,
+        landed_at,
+        released
+            .as_ref()
+            .and_then(|r| r.at.as_deref())
+            .and_then(parse_ts),
+        &w.activity
+            .iter()
+            .map(|a| (a.start_ms, a.end_ms))
+            .collect::<Vec<_>>(),
+    );
     GoalLifecycle {
         goal_id: w.id.clone(),
         title: w.title.clone(),
@@ -490,6 +569,7 @@ pub fn build(w: &WorkItem, facts: &Facts, opts: &Options) -> GoalLifecycle {
         survival_reason,
         survived_7d: survived_7d.0,
         survived_30d: survived_30d.0,
+        cycle,
     }
 }
 
@@ -572,6 +652,67 @@ pub struct GroupRow {
     /// All spend in the group divided by goals that survived: what one
     /// surviving goal cost, failures included.
     pub cost_per_surviving_goal: Option<f64>,
+    /// Median and p75 of each cycle-time stage over the goals that have it.
+    pub cycle: CycleSummary,
+}
+
+/// The median and 75th percentile of one stage, in minutes, and how many
+/// goals they are based on.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct StageStats {
+    pub goals: usize,
+    pub median_minutes: Option<f64>,
+    pub p75_minutes: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct CycleSummary {
+    pub work: StageStats,
+    pub work_active: StageStats,
+    pub to_commit: StageStats,
+    pub to_land: StageStats,
+    pub to_release: StageStats,
+    pub total: StageStats,
+    /// Goals whose total ended at a release, and at landing.
+    pub total_to_released: usize,
+    pub total_to_landed: usize,
+}
+
+/// Median (mean of the middle two for an even count) and nearest-rank p75.
+pub fn stage_stats(values: impl Iterator<Item = Option<f64>>) -> StageStats {
+    let mut known: Vec<f64> = values.flatten().filter(|v| v.is_finite()).collect();
+    known.sort_by(f64::total_cmp);
+    let n = known.len();
+    let median = match n {
+        0 => None,
+        n if n % 2 == 0 => Some((known[n / 2 - 1] + known[n / 2]) / 2.0),
+        n => Some(known[n / 2]),
+    };
+    let p75 = (n > 0).then(|| known[((n as f64 * 0.75).ceil() as usize).saturating_sub(1)]);
+    StageStats {
+        goals: n,
+        median_minutes: median,
+        p75_minutes: p75,
+    }
+}
+
+fn cycle_summary(rows: &[&GoalLifecycle]) -> CycleSummary {
+    let stats = |f: fn(&CycleTime) -> Option<f64>| stage_stats(rows.iter().map(|r| f(&r.cycle)));
+    let ended = |end: &str| {
+        rows.iter()
+            .filter(|r| r.cycle.total_end.as_deref() == Some(end))
+            .count()
+    };
+    CycleSummary {
+        work: stats(|c| c.work_minutes),
+        work_active: stats(|c| c.work_active_minutes),
+        to_commit: stats(|c| c.to_commit_minutes),
+        to_land: stats(|c| c.to_land_minutes),
+        to_release: stats(|c| c.to_release_minutes),
+        total: stats(|c| c.total_minutes),
+        total_to_released: ended("released"),
+        total_to_landed: ended("landed"),
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -654,6 +795,7 @@ fn group(key: &str, rows: &[&GoalLifecycle]) -> GroupRow {
         .cost_usd
         .filter(|_| g.survived > 0)
         .map(|c| c / g.survived as f64);
+    g.cycle = cycle_summary(rows);
     g
 }
 
@@ -781,5 +923,118 @@ mod tests {
             ..survival(40)
         };
         assert_eq!(judge("done_verified", 1, 1, &late_revert, 30).0, Some(true));
+    }
+
+    const MIN: i64 = 60_000;
+    const T0: i64 = 1_767_225_600_000; // 2026-01-01T00:00:00Z
+
+    #[test]
+    fn cycle_time_measures_each_stage() {
+        let at = |m: i64| Some(T0 + m * MIN);
+        let c = cycle_time(at(0), at(60), at(90), at(150), at(1590), &[]);
+        assert_eq!(c.work_minutes, Some(60.0));
+        assert_eq!(c.to_commit_minutes, Some(30.0));
+        assert_eq!(c.to_land_minutes, Some(60.0));
+        assert_eq!(c.to_release_minutes, Some(1440.0));
+        assert_eq!(c.total_minutes, Some(1590.0));
+        assert_eq!(c.total_end.as_deref(), Some("released"));
+    }
+
+    #[test]
+    fn cycle_time_is_null_when_an_end_is_missing() {
+        let c = cycle_time(None, None, None, None, None, &[]);
+        assert_eq!(c, CycleTime::default());
+        let at = |m: i64| Some(T0 + m * MIN);
+        // Started, never done, never committed.
+        let c = cycle_time(at(0), None, None, None, None, &[(T0, T0 + 10 * MIN)]);
+        assert_eq!(c.work_minutes, None);
+        assert_eq!(c.work_active_minutes, None);
+        assert_eq!(c.to_commit_minutes, None);
+        assert_eq!(c.total_minutes, None);
+        assert_eq!(c.total_end, None);
+        // A release time without a landing time measures no release stage.
+        let c = cycle_time(at(0), at(10), at(20), None, at(40), &[]);
+        assert_eq!(c.to_land_minutes, None);
+        assert_eq!(c.to_release_minutes, None);
+        assert_eq!(c.total_minutes, Some(40.0));
+    }
+
+    #[test]
+    fn cycle_time_never_goes_negative() {
+        let at = |m: i64| Some(T0 + m * MIN);
+        // Completion recorded before the start (clock skew), a commit made
+        // before the goal was done, and a release tagged before landing.
+        let c = cycle_time(at(60), at(0), at(30), at(30), at(10), &[]);
+        assert_eq!(c.work_minutes, None);
+        assert_eq!(c.work_active_minutes, None);
+        assert_eq!(
+            c.to_commit_minutes,
+            Some(30.0),
+            "from completion, which is earlier"
+        );
+        assert_eq!(c.to_release_minutes, None);
+        // The release is before the start, so the total falls back to landing,
+        // and landing is before the start too.
+        assert_eq!(c.total_minutes, None);
+        assert_eq!(c.total_end, None);
+        let c = cycle_time(at(0), at(60), at(30), at(90), None, &[]);
+        assert_eq!(c.to_commit_minutes, None, "committed before done");
+        assert_eq!(c.to_land_minutes, Some(60.0));
+        // Zero gaps are real (a commit made straight on main lands at once).
+        let c = cycle_time(at(0), at(0), at(0), at(0), at(0), &[]);
+        assert_eq!(c.work_minutes, Some(0.0));
+        assert_eq!(c.work_active_minutes, Some(0.0));
+        assert_eq!(c.to_commit_minutes, Some(0.0));
+        assert_eq!(c.to_land_minutes, Some(0.0));
+        assert_eq!(c.to_release_minutes, Some(0.0));
+        assert_eq!(c.total_minutes, Some(0.0));
+    }
+
+    #[test]
+    fn cycle_time_without_release_ends_at_landing() {
+        let at = |m: i64| Some(T0 + m * MIN);
+        let c = cycle_time(at(0), at(60), at(70), at(100), None, &[]);
+        assert_eq!(c.to_release_minutes, None);
+        assert_eq!(c.total_minutes, Some(100.0));
+        assert_eq!(c.total_end.as_deref(), Some("landed"));
+    }
+
+    #[test]
+    fn cycle_time_landed_without_completion_counts_from_the_start() {
+        let at = |m: i64| Some(T0 + m * MIN);
+        let c = cycle_time(at(0), None, at(45), at(120), None, &[]);
+        assert_eq!(c.work_minutes, None);
+        assert_eq!(c.to_commit_minutes, Some(45.0));
+        assert_eq!(c.to_land_minutes, Some(75.0));
+        assert_eq!(c.total_minutes, Some(120.0));
+        assert_eq!(c.total_end.as_deref(), Some("landed"));
+    }
+
+    #[test]
+    fn work_active_minutes_count_only_activity_inside_the_work_stage() {
+        let at = |m: i64| Some(T0 + m * MIN);
+        // Two days of wall time, 50 active minutes; overlapping intervals
+        // count once, and activity after completion is not work-stage time.
+        let activity = [
+            (T0, T0 + 20 * MIN),
+            (T0 + 10 * MIN, T0 + 30 * MIN),
+            (T0 + 2850 * MIN, T0 + 2880 * MIN),
+            (T0 + 2870 * MIN, T0 + 2900 * MIN),
+            (T0 + 3000 * MIN, T0 + 3010 * MIN),
+        ];
+        let c = cycle_time(at(0), at(2880), None, None, None, &activity);
+        assert_eq!(c.work_minutes, Some(2880.0));
+        assert_eq!(c.work_active_minutes, Some(60.0));
+    }
+
+    #[test]
+    fn stage_stats_use_median_and_p75_over_known_values() {
+        let s = stage_stats([Some(10.0), None, Some(30.0), Some(20.0), Some(1000.0)].into_iter());
+        assert_eq!(s.goals, 4);
+        assert_eq!(s.median_minutes, Some(25.0));
+        assert_eq!(s.p75_minutes, Some(30.0));
+        let s = stage_stats([Some(5.0)].into_iter());
+        assert_eq!((s.median_minutes, s.p75_minutes), (Some(5.0), Some(5.0)));
+        assert_eq!(stage_stats(std::iter::empty()), StageStats::default());
     }
 }
