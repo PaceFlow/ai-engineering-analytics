@@ -319,7 +319,7 @@ const M = {
   pr_reach: {name: 'Had a pull request', help: 'AI commits that were part of a pull request. Needs a GitHub token.', kind: 'rate', of: 'AI commits', better: 'high', good: 80, fair: 60},
   pr_merge: {name: 'Pull request merged', help: 'AI commits whose pull request was merged. Needs a GitHub token.', kind: 'rate', of: 'AI commits', better: 'high', good: 70, fair: 50},
   churn: {name: 'AI code removed soon', help: 'AI lines deleted within 14 days of reaching main.', kind: 'rate', of: 'lines', better: 'low', good: 5, fair: 15},
-  bug: {name: 'Needed a fix later', help: 'AI commits followed by a bug fix in the same files within 60 days.', kind: 'rate', of: 'AI commits', better: 'low', good: 0, fair: 8},
+  bug: {name: 'Needed a fix later', help: 'AI commits where a later bug fix removed some of the AI-written lines, within 60 days.', kind: 'rate', of: 'AI commits', better: 'low', good: 0, fair: 8},
   rev: {name: 'Undone', help: 'AI commits that were reverted later.', kind: 'rate', of: 'AI commits', better: 'low', good: 3, fair: 10},
   tokens: {name: 'Tokens used', help: 'Text the AI read and wrote, counted in tokens.', kind: 'count', show: big},
   cost: {name: 'AI cost', help: 'An estimate from list prices. Your plan may cost less.', kind: 'count', show: money},
