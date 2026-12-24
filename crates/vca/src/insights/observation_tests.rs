@@ -236,6 +236,42 @@ fn lower_bug_share_exposes_unchanged_absolute_bug_work() -> Result<()> {
     Ok(())
 }
 #[test]
+fn compare_bug_fix_token_share_delta_reads_the_defect_bucket() -> Result<()> {
+    let c = db()?;
+    for (id, date, tokens, intent) in [
+        ("bug-before", "2026-10-01", 100, "bug_fix"),
+        ("feature-before", "2026-10-01", 100, "feature"),
+        ("bug-after", "2026-10-08", 100, "bug_fix"),
+        ("feature-after", "2026-10-08", 900, "feature"),
+    ] {
+        session(
+            &c,
+            id,
+            &format!("{date}T10:00:00Z"),
+            &format!("{date}T10:10:00Z"),
+            tokens,
+        )?;
+        refresh(&c)?;
+        finish(&c, id, intent)?;
+    }
+    let mut o = opts("2026-10-08", "2026-10-08");
+    o.baseline_from = Some("2026-10-01".into());
+    o.baseline_to = Some("2026-10-01".into());
+    let r = trends::report_at(&c, &o, at())?;
+    let comparison = r.comparison.unwrap();
+    // goal_mix is keyed by work_kind, so the delta must come from "defect",
+    // not the intent label "bug_fix" (which never appears in goal_mix).
+    let d = comparison
+        .deltas
+        .iter()
+        .find(|d| d.metric == "bug_fix_token_share")
+        .unwrap();
+    assert_eq!(d.before, Some(0.5));
+    assert_eq!(d.after, Some(0.1));
+    assert!((d.absolute.unwrap() + 40.0).abs() < 1e-9);
+    Ok(())
+}
+#[test]
 fn daily_goal_mix_puts_usage_in_work_kind_buckets_not_intent() -> Result<()> {
     let c = db()?;
     for (id, tokens, intent) in [("bug-day", 100, "bug_fix"), ("feature-day", 300, "feature")] {

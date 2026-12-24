@@ -1281,12 +1281,12 @@ fn deltas(a: &Period, b: &Period) -> Vec<Delta> {
             "bug_fix_token_share",
             a.goal_mix
                 .iter()
-                .find(|m| m.label == "bug_fix")
+                .find(|m| m.label == "defect")
                 .and_then(|m| m.token_share)
                 .or((a.native_tokens.total > 0).then_some(0.0)),
             b.goal_mix
                 .iter()
-                .find(|m| m.label == "bug_fix")
+                .find(|m| m.label == "defect")
                 .and_then(|m| m.token_share)
                 .or((b.native_tokens.total > 0).then_some(0.0)),
         ),
