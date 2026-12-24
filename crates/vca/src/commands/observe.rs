@@ -65,9 +65,10 @@ pub struct TrendsArgs {
     pub baseline_from: Option<String>,
     #[arg(long, requires = "baseline_from")]
     pub baseline_to: Option<String>,
-    /// Milestone ID; compare 28 days either side, excluding its day.
+    /// Milestone number or setup observation ID (`changes list`); compare 28 days either
+    /// side, excluding its day.
     #[arg(long,conflicts_with_all=["from","to","baseline_from","baseline_to"])]
-    pub around: Option<i64>,
+    pub around: Option<String>,
     #[arg(long)]
     pub verified_only: bool,
     #[arg(long)]
@@ -89,7 +90,7 @@ impl TrendsArgs {
             compare: self.compare,
             baseline_from: self.baseline_from.clone(),
             baseline_to: self.baseline_to.clone(),
-            around: self.around,
+            around: self.around.clone(),
             follow_up_days: self.follow_up_days,
         })
     }
@@ -173,6 +174,8 @@ pub struct MilestoneArgs {
 #[derive(Debug, Clone, Subcommand)]
 pub enum ChangesCommand {
     List,
+    /// The setup fingerprint each session ran with; `changed` marks a setup change.
+    Sessions,
     Add(MilestoneArgs),
     Edit {
         id: i64,
@@ -861,6 +864,29 @@ pub fn run_changes(args: ChangesArgs) -> Result<()> {
                         o.state,
                         o.identity,
                         o.source
+                    );
+                }
+            }
+        }
+        ChangesCommand::Sessions => {
+            let rows = setup::session_setups(&conn, scope.repo.as_deref())?;
+            if args.scope.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&envelope(&conn, &scope, rows)?)?
+                );
+            } else {
+                for s in rows {
+                    println!(
+                        "{} {}:{} · setup {}{} · {} files · {} · {}",
+                        s.started_at.as_deref().unwrap_or("?"),
+                        s.provider,
+                        s.session_id,
+                        &s.setup_fingerprint[..12],
+                        if s.changed { " (changed)" } else { "" },
+                        s.items,
+                        s.model.as_deref().unwrap_or("unknown model"),
+                        s.agent_version.as_deref().unwrap_or("unknown version")
                     );
                 }
             }
