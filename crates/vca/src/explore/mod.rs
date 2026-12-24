@@ -1006,7 +1006,7 @@ pub fn summarize_tasks(
         tokens_total: tasks.iter().map(|task| task.tokens_total).sum(),
         median_cost_per_task: median(&mut cost_values.clone()),
         completed: completed.len() as i64,
-        completion_rate: (!tasks.is_empty()).then(|| completed.len() as f64 / tasks.len() as f64),
+        completion_rate: (!tasks.is_empty()).then_some(completed.len() as f64 / tasks.len() as f64),
         median_cost_to_complete: median(
             &mut completed
                 .iter()

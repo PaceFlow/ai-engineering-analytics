@@ -75,7 +75,7 @@ struct Stats {
 
 fn stats(tasks: &[&TaskRow], corrections: &HashMap<TaskKey, i64>) -> Stats {
     let n = tasks.len();
-    let rate = |count: usize| (n > 0).then(|| count as f64 / n as f64);
+    let rate = |count: usize| (n > 0).then_some(count as f64 / n as f64);
     Stats {
         n,
         completion: rate(tasks.iter().filter(|t| t.is_completed()).count()),

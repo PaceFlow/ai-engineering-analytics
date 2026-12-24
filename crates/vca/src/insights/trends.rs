@@ -612,7 +612,7 @@ pub fn report_at(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Re
         c.after.coverage.stale_or_mixed_labels |= stale;
         let rate = |p: &Period| {
             (p.coverage.work_items > 0)
-                .then(|| p.coverage.native_complete as f64 / p.coverage.work_items as f64)
+                .then_some(p.coverage.native_complete as f64 / p.coverage.work_items as f64)
         };
         if let Some((a, b)) = rate(&c.before).zip(rate(&c.after))
             && (a - b).abs() >= 0.10
@@ -1159,20 +1159,22 @@ fn summarize(
         row.work_ids.sort();
         row.work_ids.dedup();
         row.work_items = row.work_ids.len();
-        row.work_share = (p.active_work > 0).then(|| row.work_items as f64 / p.active_work as f64);
-        row.activity_share =
-            (p.work_activity_minutes > 0.0).then(|| row.activity_minutes / p.work_activity_minutes);
-        row.token_share = (denom > 0).then(|| row.native_tokens as f64 / denom as f64);
+        row.work_share =
+            (p.active_work > 0).then_some(row.work_items as f64 / p.active_work as f64);
+        row.activity_share = (p.work_activity_minutes > 0.0)
+            .then_some(row.activity_minutes / p.work_activity_minutes);
+        row.token_share = (denom > 0).then_some(row.native_tokens as f64 / denom as f64);
         p.goal_mix.push(row);
     }
     for mut row in stages.into_values() {
         row.work_ids.sort();
         row.work_ids.dedup();
         row.work_items = row.work_ids.len();
-        row.work_share = (p.active_work > 0).then(|| row.work_items as f64 / p.active_work as f64);
-        row.activity_share =
-            (p.work_activity_minutes > 0.0).then(|| row.activity_minutes / p.work_activity_minutes);
-        row.token_share = (denom > 0).then(|| row.native_tokens as f64 / denom as f64);
+        row.work_share =
+            (p.active_work > 0).then_some(row.work_items as f64 / p.active_work as f64);
+        row.activity_share = (p.work_activity_minutes > 0.0)
+            .then_some(row.activity_minutes / p.work_activity_minutes);
+        row.token_share = (denom > 0).then_some(row.native_tokens as f64 / denom as f64);
         p.activity_mix.push(row);
     }
     p.corrective = ctx.purpose_index.summarize(
