@@ -1561,7 +1561,7 @@ fn lifecycle_takes_pr_release_and_deployment_from_goal_delivery() -> Result<()> 
                 number: 7,
                 state: "merged".into(),
                 url: None,
-                opened_at: None,
+                opened_at: Some("2026-10-01T10:30:00Z".into()),
                 merged_at: Some("2026-10-01T11:00:00Z".into()),
                 closed_at: None,
                 source: "github_api".into(),
@@ -1611,8 +1611,84 @@ fn lifecycle_takes_pr_release_and_deployment_from_goal_delivery() -> Result<()> 
         released.at.as_deref().and_then(super::structure::parse_ts),
         Some(at_ms("2026-10-02T00:00:00Z"))
     );
+    // Without PR evidence, the PR stages come from the commits' PR, same rules.
+    let cy = &row.cycle;
+    assert_eq!(cy.pr_source.as_deref(), Some("commit_lookup"));
+    assert_eq!(cy.pr_lead_minutes, Some(30.0));
+    // The PR was opened before the commits it holds were made: no time to PR.
+    assert_eq!(cy.time_to_pr_minutes, None);
+    // Merged 2026-10-01 11:00, first deployed 2026-10-04 00:00.
+    assert_eq!(cy.deployment_lag_minutes, Some(61.0 * 60.0));
+    // First prompt 2026-10-01 10:00 to that deployment.
+    assert_eq!(cy.delivery_lead_minutes, Some(62.0 * 60.0));
     // A goal with no delivery links has no PR and no release.
     let other = build(goal_for(&items, "reverted"), &facts, &opts);
     assert!(other.pull_requests.is_empty() && other.released.is_none());
+    assert_eq!(other.cycle.pr_source, None);
+    assert_eq!(other.cycle.pr_lead_minutes, None);
+    Ok(())
+}
+
+#[test]
+fn lifecycle_work_stage_matches_trends_cycle_time() -> Result<()> {
+    let c = db()?;
+    // 20, 40 and 90 minutes from first prompt to done; the 90-minute one is
+    // one long idle gap, so its active time is 0.
+    for (id, end) in [
+        ("short", "2026-10-01T10:20:00Z"),
+        ("medium", "2026-10-01T10:40:00Z"),
+        ("long", "2026-10-01T11:30:00Z"),
+    ] {
+        session(&c, id, "2026-10-01T10:00:00Z", end, 100)?;
+        finish(&c, id, "feature")?;
+    }
+    let r = trends::report_at(&c, &opts("2026-10-01", "2026-10-01"), at())?;
+    let p = &r.periods[0];
+    assert_eq!(p.cycle_minutes.samples, 3);
+    let mut items = work::items(&c)?;
+    // One commit mid-work, one after done.
+    give_commits(&mut items, "short", &["s1"]);
+    give_commits(&mut items, "medium", &["m1"]);
+    let opts = super::lifecycle::Options {
+        now_ms: at().timestamp_millis(),
+        refresh_delivery: false,
+    };
+    let mut facts = super::lifecycle::Facts::default();
+    facts.commits.insert(
+        "s1".into(),
+        landed_commit("2026-10-01T10:10:00Z", None, None),
+    );
+    facts.commits.insert(
+        "m1".into(),
+        landed_commit("2026-10-01T10:50:00Z", None, None),
+    );
+    let rows: Vec<_> = items
+        .iter()
+        .map(|w| super::lifecycle::build(w, &facts, &opts))
+        .collect();
+    let s = super::lifecycle::summarize(&rows, &items);
+    let work = &s.overall.cycle.work;
+    assert_eq!(work.goals, p.cycle_minutes.samples);
+    assert_eq!(work.median_minutes, p.cycle_minutes.median);
+    assert_eq!(work.median_minutes, Some(40.0));
+    let active = &s.overall.cycle.work_active;
+    assert_eq!(active.goals, p.active_minutes.samples);
+    assert_eq!(active.median_minutes, p.active_minutes.median);
+    // Per goal too, not only the median.
+    let mut ours: Vec<_> = rows.iter().filter_map(|r| r.cycle.work_minutes).collect();
+    ours.sort_by(f64::total_cmp);
+    assert_eq!(ours, vec![20.0, 40.0, 90.0]);
+    // to_commit starts at the same done time the work stage ends at.
+    let to_commit = |id: &str| {
+        let goal = goal_for(&items, id).id.clone();
+        rows.iter()
+            .find(|r| r.goal_id == goal)
+            .unwrap()
+            .cycle
+            .to_commit_minutes
+    };
+    assert_eq!(to_commit("short"), Some(0.0));
+    assert_eq!(to_commit("medium"), Some(10.0));
+    assert_eq!(to_commit("long"), None);
     Ok(())
 }

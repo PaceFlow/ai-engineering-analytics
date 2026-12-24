@@ -1308,6 +1308,19 @@ fn goal_lifecycle_payload(r: &vca::insights::lifecycle::GoalLifecycle) -> Value 
         "ai_rework_30d": r.survival.ai_rework_30d,
         "defect_rework_30d": r.survival.defect_rework_30d,
         "bug_fix_30d": r.survival.bug_fix_30d,
+        // Cycle time per stage, in minutes; null when an end is missing.
+        "work_minutes": r.cycle.work_minutes,
+        "work_active_minutes": r.cycle.work_active_minutes,
+        "to_commit_minutes": r.cycle.to_commit_minutes,
+        "time_to_pr_minutes": r.cycle.time_to_pr_minutes,
+        "pr_lead_minutes": r.cycle.pr_lead_minutes,
+        "deployment_lag_minutes": r.cycle.deployment_lag_minutes,
+        "delivery_lead_minutes": r.cycle.delivery_lead_minutes,
+        "pr_stage_source": r.cycle.pr_source,
+        "to_land_minutes": r.cycle.to_land_minutes,
+        "to_release_minutes": r.cycle.to_release_minutes,
+        "total_minutes": r.cycle.total_minutes,
+        "total_end": r.cycle.total_end,
     })
 }
 
@@ -2279,6 +2292,18 @@ mod tests {
             "ai_rework_30d",
             "defect_rework_30d",
             "bug_fix_30d",
+            "work_minutes",
+            "work_active_minutes",
+            "to_commit_minutes",
+            "time_to_pr_minutes",
+            "pr_lead_minutes",
+            "deployment_lag_minutes",
+            "delivery_lead_minutes",
+            "pr_stage_source",
+            "to_land_minutes",
+            "to_release_minutes",
+            "total_minutes",
+            "total_end",
         ] {
             assert!(p.get(key).is_some(), "missing {key}: {p}");
         }
@@ -2339,6 +2364,7 @@ mod tests {
             survival_reason: reason,
             survived_7d,
             survived_30d,
+            cycle: Default::default(),
         }
     }
 
