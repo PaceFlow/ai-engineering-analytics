@@ -34,6 +34,9 @@ impl Default for Options {
 pub struct Distribution {
     pub median: Option<f64>,
     pub p90: Option<f64>,
+    /// Nearest-rank 75th percentile, for reports that show p75 (`vca work lifecycle`).
+    #[serde(default)]
+    pub p75: Option<f64>,
     pub samples: usize,
     pub missing: usize,
 }
@@ -50,6 +53,7 @@ pub fn distribution(mut values: Vec<f64>, missing: usize) -> Distribution {
             Some(values[n / 2])
         },
         p90: (n > 0).then(|| values[((n as f64 * 0.9).ceil() as usize).saturating_sub(1)]),
+        p75: (n > 0).then(|| values[((n as f64 * 0.75).ceil() as usize).saturating_sub(1)]),
         samples: n,
         missing,
     }
@@ -773,8 +777,8 @@ fn report_inner(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Res
                 {
                     delivery_lead.push((done - first) as f64 / 60000.0);
                 }
-                if let (Some(a), Some(b)) = (merged, deployed) {
-                    lag.push((b - a).max(0) as f64 / 60000.0);
+                if let Some(minutes) = super::delivery::deployment_lag_minutes(e) {
+                    lag.push(minutes);
                 }
                 let us: Vec<_> = usage
                     .iter()

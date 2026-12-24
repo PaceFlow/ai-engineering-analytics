@@ -1645,12 +1645,23 @@ fn lifecycle_work_stage_matches_trends_cycle_time() -> Result<()> {
     let r = trends::report_at(&c, &opts("2026-10-01", "2026-10-01"), at())?;
     let p = &r.periods[0];
     assert_eq!(p.cycle_minutes.samples, 3);
-    let items = work::items(&c)?;
+    let mut items = work::items(&c)?;
+    // One commit mid-work, one after done.
+    give_commits(&mut items, "short", &["s1"]);
+    give_commits(&mut items, "medium", &["m1"]);
     let opts = super::lifecycle::Options {
         now_ms: at().timestamp_millis(),
         refresh_delivery: false,
     };
-    let facts = super::lifecycle::Facts::default();
+    let mut facts = super::lifecycle::Facts::default();
+    facts.commits.insert(
+        "s1".into(),
+        landed_commit("2026-10-01T10:10:00Z", None, None),
+    );
+    facts.commits.insert(
+        "m1".into(),
+        landed_commit("2026-10-01T10:50:00Z", None, None),
+    );
     let rows: Vec<_> = items
         .iter()
         .map(|w| super::lifecycle::build(w, &facts, &opts))
@@ -1667,5 +1678,17 @@ fn lifecycle_work_stage_matches_trends_cycle_time() -> Result<()> {
     let mut ours: Vec<_> = rows.iter().filter_map(|r| r.cycle.work_minutes).collect();
     ours.sort_by(f64::total_cmp);
     assert_eq!(ours, vec![20.0, 40.0, 90.0]);
+    // to_commit starts at the same done time the work stage ends at.
+    let to_commit = |id: &str| {
+        let goal = goal_for(&items, id).id.clone();
+        rows.iter()
+            .find(|r| r.goal_id == goal)
+            .unwrap()
+            .cycle
+            .to_commit_minutes
+    };
+    assert_eq!(to_commit("short"), Some(0.0));
+    assert_eq!(to_commit("medium"), Some(10.0));
+    assert_eq!(to_commit("long"), None);
     Ok(())
 }
