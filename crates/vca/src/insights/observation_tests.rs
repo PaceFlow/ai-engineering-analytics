@@ -484,7 +484,7 @@ fn milestone_excludes_spanning_lifecycle_but_keeps_spend() -> Result<()> {
         None,
     )?;
     let o = trends::Options {
-        around: Some(id),
+        around: Some(id.to_string()),
         timezone: Some("UTC".into()),
         ..Default::default()
     };
@@ -1005,50 +1005,48 @@ fn automatic_links_never_merge_different_issues_or_autopilot_runs() -> Result<()
 }
 
 #[test]
-fn config_changes_are_dated_by_the_real_commit_time() -> Result<()> {
+fn trends_compare_around_a_setup_change_event() -> Result<()> {
     let c = db()?;
+    session(
+        &c,
+        "before",
+        "2026-10-01T10:00:00Z",
+        "2026-10-01T10:10:00Z",
+        100,
+    )?;
+    session(
+        &c,
+        "after",
+        "2026-10-09T10:00:00Z",
+        "2026-10-09T10:10:00Z",
+        50,
+    )?;
+    refresh(&c)?;
     c.execute(
-        "INSERT INTO fact_commit (repo_root, commit_sha, commit_time, subject)
-         VALUES ('/project', 'c1', '2026-11-20T09:00:00Z', 'add a code-review skill')",
+        "INSERT INTO setup_change_event VALUES('abc123def456','git','/project',NULL,NULL,
+         '2026-10-05T12:00:00+00:00',NULL,'0123456789abcdef0123456789abcdef01234567',
+         '[\".claude/skills/review/SKILL.md\"]',3,0,'+3 -0 lines in 1 file · skill added: review')",
         [],
     )?;
-    c.execute(
-        "INSERT INTO fact_commit_file_change (repo_root, commit_sha, rel_path, change_type)
-         VALUES ('/project', 'c1', '.claude/skills/review/SKILL.md', 'add')",
-        [],
-    )?;
-    c.execute(
-        "INSERT INTO fact_commit_file_change (repo_root, commit_sha, rel_path, change_type)
-         VALUES ('/project', 'c1', 'src/lib.rs', 'modify')",
-        [],
-    )?;
-    // `capture()` also scans this machine's real home-directory skills
-    // unconditionally, so assert on the specific identity rather than the
-    // total count (same workaround `setup_scans_never_invent_install_time_or_historical_version` uses).
-    setup::capture(&c, None, &[])?;
-    let rows = setup::observations(&c, None)?;
-    let row = rows
-        .iter()
-        .find(|o| o.identity == ".claude/skills/review/SKILL.md")
-        .expect("git-sourced observation");
-    assert_eq!(row.source, "git");
-    assert_eq!(row.kind, "skill");
-    assert_eq!(row.state, "first_observed");
-    assert_eq!(row.effective_at.as_deref(), Some("2026-11-20T09:00:00Z"));
-    assert!(row.detail.contains("add a code-review skill"));
-    assert!(
-        !rows.iter().any(|o| o.identity == "src/lib.rs"),
-        "a non-config file change must not produce an observation"
-    );
-    // Re-running is a no-op: no duplicate observation for the same commit+path.
-    setup::capture(&c, None, &[])?;
-    let rows = setup::observations(&c, None)?;
-    assert_eq!(
-        rows.iter()
-            .filter(|o| o.identity == ".claude/skills/review/SKILL.md")
-            .count(),
-        1
-    );
+    for key in ["abc123def456", "0123456789ab"] {
+        let o = trends::Options {
+            around: Some(key.into()),
+            timezone: Some("UTC".into()),
+            ..Default::default()
+        };
+        let r = trends::report_at(&c, &o, at())?;
+        let comparison = r.comparison.expect("comparison around the event");
+        let marker = comparison.milestone.expect("marker");
+        assert_eq!(marker.kind, "setup_change:git");
+        assert_eq!(marker.observation_id.as_deref(), Some("abc123def456"));
+        assert_eq!(comparison.after.from, "2026-10-06");
+        assert_eq!(comparison.before.to, "2026-10-04");
+    }
+    let missing = trends::Options {
+        around: Some("nope".into()),
+        ..Default::default()
+    };
+    assert!(trends::report_at(&c, &missing, at()).is_err());
     Ok(())
 }
 

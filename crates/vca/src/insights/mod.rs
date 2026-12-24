@@ -14,6 +14,7 @@ pub mod quota;
 pub mod relations;
 pub mod schema;
 pub mod setup;
+pub mod setup_changes;
 pub mod stages;
 pub mod structure;
 pub mod tools;
@@ -32,6 +33,7 @@ pub(crate) fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(habits::HABITS_SCHEMA)?;
     conn.execute_batch(work::SCHEMA)?;
     conn.execute_batch(setup::SCHEMA)?;
+    conn.execute_batch(setup_changes::SCHEMA)?;
     conn.execute_batch(observation::SCHEMA)?;
     conn.execute_batch(delivery::SCHEMA)?;
     conn.execute_batch(goal_delivery::SCHEMA)?;

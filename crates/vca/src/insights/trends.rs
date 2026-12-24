@@ -49,7 +49,8 @@ pub struct Options {
     pub compare: bool,
     pub baseline_from: Option<String>,
     pub baseline_to: Option<String>,
-    pub around: Option<i64>,
+    /// A milestone number, or a setup-change ID or commit SHA (`vca changes list`).
+    pub around: Option<String>,
     pub follow_up_days: u32,
 }
 impl Default for Options {
@@ -356,16 +357,43 @@ pub fn report_at(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Re
         warnings.push(format!("{unattributed_sessions} sessions have no repository identity; project-scoped reports exclude them."));
     }
     let milestones = setup::milestones(conn, options.scope.repo.as_deref())?;
-    let marker = if let Some(id) = options.around {
-        Some(
-            milestones
-                .iter()
-                .find(|m| m.id == id)
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("Milestone not found in selected scope"))?,
-        )
-    } else {
-        None
+    let marker = match options.around.as_deref() {
+        None => None,
+        Some(key) => match key.parse::<i64>() {
+            Ok(id) => Some(
+                milestones
+                    .iter()
+                    .find(|m| m.id == id)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("Milestone not found in selected scope"))?,
+            ),
+            Err(_) => {
+                let change = super::setup_changes::find(conn, options.scope.repo.as_deref(), key)?;
+                if let Some(earliest) = change
+                    .earliest_at
+                    .as_deref()
+                    .and_then(super::structure::parse_ts)
+                    && let Some(at) = super::structure::parse_ts(&change.at)
+                    && at - earliest > 86_400_000
+                {
+                    warnings.push(format!(
+                        "Setup change {} happened sometime between {} and {}; the before period may include sessions with the new setup.",
+                        change.id,
+                        change.earliest_at.as_deref().unwrap_or_default(),
+                        change.at
+                    ));
+                }
+                Some(setup::Milestone {
+                    id: 0,
+                    title: change.summary.clone(),
+                    at: change.at.clone(),
+                    repo_root: change.repo_root.clone(),
+                    kind: format!("setup_change:{}", change.source),
+                    note: change.commit_sha.clone().unwrap_or_default(),
+                    observation_id: Some(change.id.clone()),
+                })
+            }
+        },
     };
     let marker_day = marker
         .as_ref()

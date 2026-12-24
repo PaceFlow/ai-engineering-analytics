@@ -202,7 +202,14 @@ pub fn capture(conn: &Connection, repo: Option<&str>, additional: &[PathBuf]) ->
         scan(conn, &root, scope.as_deref(), instructions, &now)?;
     }
     capture_sessions(conn, repo, &now)?;
-    capture_from_git(conn, repo, &now)?;
+    // Per-file observations from ingested commits are replaced by one setup-change event
+    // per commit (`setup_changes`); drop old ones nothing points at.
+    conn.execute(
+        "DELETE FROM setup_observation WHERE source='git' AND id NOT IN
+         (SELECT observation_id FROM change_milestone WHERE observation_id IS NOT NULL)",
+        [],
+    )?;
+    super::setup_changes::capture(conn, repo, &now)?;
     let after: i64 = conn.query_row("SELECT COUNT(*) FROM setup_observation", [], |r| r.get(0))?;
     Ok((after - before) as usize)
 }
@@ -354,101 +361,6 @@ fn scan(
     }
     Ok(())
 }
-/// Classifies a repo-relative path as a tracked kind of setup config, or
-/// `None` if it isn't one VISION.md calls out (skills, instructions, hooks,
-/// MCP configuration).
-fn git_config_kind(rel_path: &str) -> Option<&'static str> {
-    if let Some(rest) = rel_path.strip_prefix(".claude/") {
-        return Some(if rest.starts_with("skills/") {
-            "skill"
-        } else if rest.starts_with("commands/") || rest.starts_with("agents/") {
-            "instructions"
-        } else {
-            // settings.json / settings.local.json and anything else directly
-            // under .claude/ — hook configuration lives in settings.json.
-            "hook"
-        });
-    }
-    match rel_path {
-        "CLAUDE.md" | "AGENTS.md" | ".cursorrules" => Some("instructions"),
-        ".mcp.json" => Some("mcp_config"),
-        _ => {
-            for prefix in [
-                ".agents/skills/",
-                ".codex/skills/",
-                ".cursor/skills/",
-                ".opencode/skills/",
-                "skills/",
-            ] {
-                if rel_path.starts_with(prefix) {
-                    return Some("skill");
-                }
-            }
-            None
-        }
-    }
-}
-
-/// `change_type` as stored on `fact_commit_file_change` to the `Observation`
-/// state it represents.
-fn git_change_state(change_type: &str) -> &'static str {
-    match change_type {
-        "add" => "first_observed",
-        "delete" => "removed",
-        _ => "changed", // modify, rename, copy
-    }
-}
-
-/// Setup changes to repo-tracked config files, dated by the real commit
-/// time rather than whenever VCA happened to notice them — the one source
-/// here with a genuine, complete timeline instead of a best-effort scan.
-fn capture_from_git(conn: &Connection, repo: Option<&str>, now: &str) -> Result<()> {
-    let mut stmt = conn.prepare(
-        "SELECT c.repo_root, c.commit_sha, c.commit_time, c.subject, f.rel_path, f.change_type
-         FROM fact_commit_file_change f
-         JOIN fact_commit c ON c.repo_root = f.repo_root AND c.commit_sha = f.commit_sha
-         WHERE ?1 IS NULL OR f.repo_root = ?1
-         ORDER BY c.commit_time, c.commit_sha",
-    )?;
-    let rows = stmt
-        .query_map(params![repo], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (repo_root, commit_sha, commit_time, subject, rel_path, change_type) in rows {
-        let Some(kind) = git_config_kind(&rel_path) else {
-            continue;
-        };
-        let short_sha = commit_sha.chars().take(12).collect::<String>();
-        store(
-            conn,
-            &Observation {
-                id: hash(&format!("git|{repo_root}|{commit_sha}|{rel_path}")),
-                repo_root: Some(repo_root),
-                identity: rel_path,
-                kind: kind.into(),
-                fingerprint: Some(commit_sha),
-                observed_at: now.into(),
-                effective_at: Some(commit_time),
-                previous_observed_at: None,
-                source: "git".into(),
-                state: git_change_state(&change_type).into(),
-                provider: None,
-                session_id: None,
-                detail: format!("{subject} ({short_sha})"),
-            },
-        )?;
-    }
-    Ok(())
-}
-
 fn capture_sessions(conn: &Connection, repo: Option<&str>, now: &str) -> Result<()> {
     let mut stmt=conn.prepare("SELECT s.provider,s.session_id,r.repo_root,s.started_at,s.client_version FROM metadata_sessions s LEFT JOIN metadata_repositories r ON r.id=s.repository_id WHERE ?1 IS NULL OR r.repo_root=?1")?;
     let sessions = stmt

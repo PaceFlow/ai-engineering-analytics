@@ -216,7 +216,17 @@ Tasks that serve the same goal are grouped into a **goal** (work item), even acr
 
 Every task and goal has a **work kind**: `feature`, `defect`, `chore`, `rework` or `unclear`. The heuristic reads conventional-commit types, bug-labelled issues, branch prefixes and fix wording. Jev answers it when classification is on. A goal becomes `rework` when later AI work changes lines that earlier AI work wrote. Use `--work-kind` on `paceflow tasks` to filter. `paceflow daily` and `paceflow trends` show the **goal mix** by work kind: the share of goals, activity and tokens that went to each kind.
 
-`paceflow changes` lists **setup observations**: skills, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, hooks, models and tools, each with the date it took effect. Repository config is dated from git history. Global config such as `~/.claude/skills` is dated from the file's modification time. A deleted file stays undated, because there is no time to read. Record your own milestone with `paceflow changes add`. Then `paceflow trends --around <milestone-id>` compares the 28 days on either side of it.
+`paceflow changes` lists **setup changes**, so you can check whether a change to your agent setup helped. Each one has an ID, a date, a source and a one-line summary:
+
+- `git`: a mainline commit that touched `CLAUDE.md`, `AGENTS.md`, `.claude/**`, `.codex/**`, `.agents/skills/**`, `.cursor/rules/**` or an MCP config file. It is dated by the commit time. The summary gives line counts and which skills were added, edited, renamed or removed.
+- `local`: your local setup changed between two ingests. This covers user-level skills, commands, `CLAUDE.md` / `AGENTS.md`, `~/.claude/settings.json` (hooks, permission mode, model, plugins, MCP servers), `~/.claude.json` MCP servers and Codex `config.toml`, plus untracked repo files such as `.claude/settings.local.json`. It is dated by the newest file time inside the window between the two ingests.
+- `agent_version`: the first session that ran a new Claude Code or Codex version.
+
+`paceflow changes sessions` shows the setup fingerprint each session ran with: the user setup, the repo setup, the model and the agent version, hashed together. A session gets a fingerprint only when two observations show the setup unchanged around its start; otherwise its basis is `unknown`. Sessions from before the first ingest are usually `unknown`.
+
+Only names, hashes and line counts are stored. File contents are never stored or sent. Allow-list entries, `env` blocks and Codex's trusted-project list are left out of the fingerprint, because they change on their own and may hold secrets.
+
+`paceflow changes` also lists the older **setup observations** (skills, models and tools seen in sessions, file scans). Record your own milestone with `paceflow changes add`. Then `paceflow trends --around <id>` compares the 28 days on either side of a milestone number, a setup-change ID or a commit SHA. When a local change can only be dated to a window longer than a day, the report warns that the before period may include sessions with the new setup.
 
 ### Interactive explorer
 

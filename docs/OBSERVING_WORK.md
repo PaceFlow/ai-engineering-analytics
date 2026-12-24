@@ -17,7 +17,7 @@ vca work show WORK_ID
 
 These commands also work with `paceflow` in place of `vca`. New reports default to the current Git repository. Use `--repo /path/to/project` or `--all-projects` to choose explicitly. Outside a repository the text report identifies its all-project scope. Reports are read-only and never send conversations for classification.
 
-`trends` shows eight completed Monday–Sunday weeks and the current partial week. `--daily`, `--from YYYY-MM-DD`, and `--to YYYY-MM-DD` select other buckets or inclusive calendar dates. `--compare` defaults to four completed weeks versus the preceding four; an explicit range compares to the previous equal-length period. `--baseline-from` and `--baseline-to` select a different baseline. `--around ID` compares 28 calendar days before and after a milestone, excluding its day. An unfinished after period is provisional; the baseline is not shortened.
+`trends` shows eight completed Monday–Sunday weeks and the current partial week. `--daily`, `--from YYYY-MM-DD`, and `--to YYYY-MM-DD` select other buckets or inclusive calendar dates. `--compare` defaults to four completed weeks versus the preceding four; an explicit range compares to the previous equal-length period. `--baseline-from` and `--baseline-to` select a different baseline. `--around ID` compares 28 calendar days before and after a milestone or setup change, excluding its day. An unfinished after period is provisional; the baseline is not shortened.
 
 `--provider`, `--model`, `--intent`, `--verified-only`, and `--include-estimated` apply consistently to both periods. Repository/provider/model selection includes a whole work item when one of its member tasks matches; mixed work is retained as one goal. Breakdown keys list its combined repositories or provider/models rather than counting it twice.
 
@@ -58,7 +58,7 @@ The TUI adds **9: Trends**. Tab switches timeline, work mix, comparison, setup c
 
 ## Setup history
 
-`changes list` shows both manual milestones and automatic observations. `changes add/edit/remove` manages milestones; `--all-projects` makes a milestone global. An optional `--observation ID` attaches source evidence. `changes capture --root /extra/skill/root` saves an additional inventory root for future ingestion.
+`changes list` shows manual milestones, setup-change events (`git`, `local`, `agent_version`; see the user guide) and automatic observations. `changes sessions` shows each session's setup fingerprint and its basis. `trends --around` accepts a milestone number, a setup-change ID or a commit SHA. `changes add/edit/remove` manages milestones; `--all-projects` makes a milestone global. An optional `--observation ID` attaches source evidence. `changes capture --root /extra/skill/root` saves an additional inventory root for future ingestion.
 
 Capture hashes relevant `SKILL.md` and known project instruction files; it does not store their contents or copy provider credentials/configuration. It records skill listings, file loads, injections, explicit calls, provider version, model, and tools when available in logs. File locations distinguish filesystem identities. Session observations retain their provider, repository, source and session evidence; unresolved names do not prove an installed version.
 

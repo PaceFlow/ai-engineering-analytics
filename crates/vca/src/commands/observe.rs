@@ -1,6 +1,6 @@
 //! Public work, changes and trend commands, shared by both products.
 use crate::insights::{
-    lifecycle, setup,
+    lifecycle, setup, setup_changes,
     trends::{self, Options, Report, Scope},
     work,
 };
@@ -65,9 +65,10 @@ pub struct TrendsArgs {
     pub baseline_from: Option<String>,
     #[arg(long, requires = "baseline_from")]
     pub baseline_to: Option<String>,
-    /// Milestone ID; compare 28 days either side, excluding its day.
+    /// Milestone number, setup-change ID or commit SHA from `changes list`; compare 28 days
+    /// either side, excluding its day.
     #[arg(long,conflicts_with_all=["from","to","baseline_from","baseline_to"])]
-    pub around: Option<i64>,
+    pub around: Option<String>,
     #[arg(long)]
     pub verified_only: bool,
     #[arg(long)]
@@ -89,7 +90,7 @@ impl TrendsArgs {
             compare: self.compare,
             baseline_from: self.baseline_from.clone(),
             baseline_to: self.baseline_to.clone(),
-            around: self.around,
+            around: self.around.clone(),
             follow_up_days: self.follow_up_days,
         })
     }
@@ -172,7 +173,10 @@ pub struct MilestoneArgs {
 }
 #[derive(Debug, Clone, Subcommand)]
 pub enum ChangesCommand {
+    /// Milestones, setup changes (git, local setup, agent version) and observations.
     List,
+    /// The setup fingerprint each session ran with (names and hashes only).
+    Sessions,
     Add(MilestoneArgs),
     Edit {
         id: i64,
@@ -329,6 +333,9 @@ pub fn report_text(report: &Report) -> String {
         );
     }
     if let Some(c) = &report.comparison {
+        if let Some(m) = &c.milestone {
+            let _ = writeln!(out, "\nAround {} · {} · {}", m.kind, m.at, m.title);
+        }
         let _ = writeln!(
             out,
             "\nComparison {}..{} → {}..{}{}",
@@ -843,7 +850,8 @@ pub fn run_changes(args: ChangesArgs) -> Result<()> {
     let scope = args.scope.scope()?;
     match args.command.unwrap_or(ChangesCommand::List) {
         ChangesCommand::List => {
-            let data = serde_json::json!({"milestones":setup::milestones(&conn,scope.repo.as_deref())?,"observations":setup::observations(&conn,scope.repo.as_deref())?});
+            let changes = setup_changes::events(&conn, scope.repo.as_deref())?;
+            let data = serde_json::json!({"milestones":setup::milestones(&conn,scope.repo.as_deref())?,"setup_changes":changes,"observations":setup::observations(&conn,scope.repo.as_deref())?});
             if args.scope.json {
                 println!(
                     "{}",
@@ -853,6 +861,19 @@ pub fn run_changes(args: ChangesArgs) -> Result<()> {
                 for m in setup::milestones(&conn, scope.repo.as_deref())? {
                     println!("#{} {} · {} · {}", m.id, m.at, m.kind, m.title);
                 }
+                for c in &changes {
+                    println!(
+                        "{} {} · {} · {}{}",
+                        c.id,
+                        c.at,
+                        c.source,
+                        c.commit_sha
+                            .as_deref()
+                            .map(|s| format!("{} ", &s[..s.len().min(12)]))
+                            .unwrap_or_default(),
+                        c.summary
+                    );
+                }
                 for o in setup::observations(&conn, scope.repo.as_deref())? {
                     println!(
                         "{} {} · {} · {} ({})",
@@ -861,6 +882,31 @@ pub fn run_changes(args: ChangesArgs) -> Result<()> {
                         o.state,
                         o.identity,
                         o.source
+                    );
+                }
+            }
+        }
+        ChangesCommand::Sessions => {
+            let rows = setup_changes::sessions(&conn, scope.repo.as_deref())?;
+            if args.scope.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&envelope(&conn, &scope, rows)?)?
+                );
+            } else {
+                for s in rows {
+                    println!(
+                        "{} {}:{} · {} · setup {} · {} · {}",
+                        s.started_at.as_deref().unwrap_or("?"),
+                        s.provider,
+                        s.session_id,
+                        s.basis,
+                        s.fingerprint
+                            .as_deref()
+                            .map(|f| &f[..f.len().min(12)])
+                            .unwrap_or("unknown"),
+                        s.model.as_deref().unwrap_or("unknown model"),
+                        s.agent_version.as_deref().unwrap_or("unknown version")
                     );
                 }
             }

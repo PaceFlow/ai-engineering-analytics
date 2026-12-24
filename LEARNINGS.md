@@ -4,6 +4,20 @@ Lessons from incidents and investigations that the code alone doesn't make obvio
 Add an entry when something cost real time to find. Keep each entry short: what happened,
 why, and the rule to follow now. Newest first.
 
+## A file scan can only vouch for a setup from its newest file time on (2026-12)
+
+**What we found:** recording which setup each session ran with (PAC-107), a scan at ingest time
+sees today's files only. Sessions that ran before the scan may have used another version.
+Multica makes this the common case: a fresh workdir often gets its sessions before the next ingest.
+
+**Rule:** a setup snapshot is valid from the newest modification time of its files *and* of the
+directories that hold them (creating or deleting a file changes its directory; a missing directory
+is dated by its nearest existing parent), never before the last capture that saw a different
+setup, until the last capture that saw it unchanged. A session gets a fingerprint only when its
+start falls in that window; otherwise its basis is `unknown`. Leave settings that change on their
+own out of the hash (Claude allow-lists, `env`, Codex `[projects.*]`), or every new workdir looks
+like a setup change.
+
 ## A landed commit is not always the commit a release holds (2026-12)
 
 **What we found:** linking goal commits to releases (PAC-112), most goal commits that "landed"
