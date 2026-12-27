@@ -210,7 +210,7 @@ pub fn fetch(conn: &Connection, query: &Query) -> Result<Data> {
                     None
                 },
                 compare: true,
-                around: *around,
+                around: around.map(|id| id.to_string()),
                 ..Default::default()
             };
             let mut report = crate::insights::trends::report(conn, &options)?;

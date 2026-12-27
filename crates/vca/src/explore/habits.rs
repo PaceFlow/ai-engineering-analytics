@@ -164,7 +164,7 @@ pub fn habits(conn: &Connection, filters: &Filters) -> Result<Vec<HabitRow>> {
             classified += matches!(source.as_str(), "jev" | "mixed") as usize;
         }
         let decided = row.followed + row.not_followed;
-        row.adoption = (decided > 0).then(|| row.followed as f64 / decided as f64);
+        row.adoption = (decided > 0).then_some(row.followed as f64 / decided as f64);
         row.classified_share = if decided > 0 {
             classified as f64 / decided as f64
         } else {
