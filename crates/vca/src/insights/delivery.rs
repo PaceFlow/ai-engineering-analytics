@@ -422,6 +422,30 @@ pub struct PrEvidence {
     pub contributions: Vec<ContributionLink>,
 }
 
+fn ts(value: Option<&str>) -> Option<i64> {
+    value.and_then(super::structure::parse_ts)
+}
+/// Minutes from `start` to `end`; `None` when either is missing or `end < start`.
+/// The rule every PR and delivery duration follows.
+pub fn gap(start: Option<i64>, end: Option<i64>) -> Option<f64> {
+    let (start, end) = (start?, end?);
+    (end >= start).then(|| (end - start) as f64 / 60_000.0)
+}
+/// PR lead: the PR opened to merged.
+pub fn pr_lead_minutes(e: &PrEvidence) -> Option<f64> {
+    gap(
+        ts(e.pr.created_at.as_deref()),
+        ts(e.pr.merged_at.as_deref()),
+    )
+}
+/// Deployment lag: the PR merged to its first successful deployment.
+pub fn deployment_lag_minutes(e: &PrEvidence) -> Option<f64> {
+    gap(ts(e.pr.merged_at.as_deref()), ts(e.deployed_at.as_deref()))
+}
+/// Time to PR: a first commit (ms) to the PR being opened.
+pub fn time_to_pr_minutes(first_commit_ms: i64, e: &PrEvidence) -> Option<f64> {
+    gap(Some(first_commit_ms), ts(e.pr.created_at.as_deref()))
+}
 pub fn evidence(conn: &Connection) -> Result<Vec<PrEvidence>> {
     let all = deployments(conn)?;
     let mut result = vec![];
@@ -668,5 +692,55 @@ mod commit_member_tests {
             ]
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::*;
+
+    fn evidence(opened: Option<&str>, merged: Option<&str>, deployed: Option<&str>) -> PrEvidence {
+        PrEvidence {
+            pr: PullRequest {
+                created_at: opened.map(str::to_string),
+                merged_at: merged.map(str::to_string),
+                ..PullRequest::default()
+            },
+            intent: "feature".into(),
+            intent_source: "test".into(),
+            work_ids: vec![],
+            member_ids: vec![],
+            roles: vec![],
+            deployments: vec![],
+            deployed_at: deployed.map(str::to_string),
+            rolled_back: false,
+            shared_work: false,
+            contributions: vec![],
+        }
+    }
+
+    #[test]
+    fn pr_stages_measure_forward_gaps_only() {
+        let e = evidence(
+            Some("2026-10-01T10:00:00Z"),
+            Some("2026-10-01T12:00:00Z"),
+            Some("2026-10-02T12:00:00Z"),
+        );
+        assert_eq!(pr_lead_minutes(&e), Some(120.0));
+        assert_eq!(deployment_lag_minutes(&e), Some(1440.0));
+        let first_commit = super::super::structure::parse_ts("2026-10-01T09:30:00Z").unwrap();
+        assert_eq!(time_to_pr_minutes(first_commit, &e), Some(30.0));
+        // A PR opened before the first commit (clock skew, or a draft PR) has no time to PR.
+        assert_eq!(time_to_pr_minutes(first_commit + 3_600_000, &e), None);
+        // Missing ends and a merge recorded before opening give nothing, never a negative.
+        let open = evidence(Some("2026-10-01T10:00:00Z"), None, None);
+        assert_eq!(pr_lead_minutes(&open), None);
+        assert_eq!(deployment_lag_minutes(&open), None);
+        let skewed = evidence(
+            Some("2026-10-01T10:00:00Z"),
+            Some("2026-10-01T09:00:00Z"),
+            None,
+        );
+        assert_eq!(pr_lead_minutes(&skewed), None);
     }
 }

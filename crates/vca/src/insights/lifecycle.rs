@@ -7,6 +7,7 @@
 //! had no answer. This module joins them. It reads only local tables. PR,
 //! release and deployment data come from `goal_delivery`, rebuilt from local
 //! git first unless the caller asks not to.
+use super::delivery::gap;
 use super::goal_delivery::GoalDelivery;
 use super::structure::parse_ts;
 use super::work::WorkItem;
@@ -65,6 +66,140 @@ pub struct GoalLifecycle {
     pub survived_7d: Option<bool>,
     /// Survived the first 30 days after landing; `None` until 30 days have passed.
     pub survived_30d: Option<bool>,
+    /// How long each stage from first prompt to release took.
+    pub cycle: CycleTime,
+}
+
+/// Stage durations in minutes. A delivery stage is `None` when either end is
+/// missing or the end comes before the start (clock skew, or a commit made
+/// before the goal was done); a duration is never negative.
+///
+/// The work stage and the PR stages reuse the definitions `vca trends` uses
+/// (`trends::cycle_minutes`, `trends::active_minutes`, `delivery::pr_lead_minutes`,
+/// `delivery::deployment_lag_minutes`), so the two commands agree.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct CycleTime {
+    /// First prompt to the goal's supported completion (wall time), as
+    /// `vca trends` measures goal cycle time.
+    pub work_minutes: Option<f64>,
+    /// Agent activity up to that completion, without idle gaps over 30 minutes.
+    pub work_active_minutes: Option<f64>,
+    /// Done (or the first prompt when there is no completion) to the first
+    /// commit; 0 when the first commit came before done. Done is the same
+    /// completion the work stage ends at.
+    pub to_commit_minutes: Option<f64>,
+    /// First commit to the goal's first PR being opened.
+    pub time_to_pr_minutes: Option<f64>,
+    /// That PR opened to merged.
+    pub pr_lead_minutes: Option<f64>,
+    /// That PR merged to its first successful deployment.
+    pub deployment_lag_minutes: Option<f64>,
+    /// First commit to landed on the mainline: review and merge wait.
+    pub to_land_minutes: Option<f64>,
+    /// Landed to the first release or deployment.
+    pub to_release_minutes: Option<f64>,
+    /// First prompt to the first successful deployment of one of its PRs.
+    pub delivery_lead_minutes: Option<f64>,
+    /// Where the PR stages came from: `pr_link` (the PR evidence `vca trends`
+    /// reads) or `commit_lookup` (the PR found for the goal's commits, used
+    /// when there is no PR evidence).
+    pub pr_source: Option<String>,
+    /// First prompt to release, or to landing when there is no release.
+    pub total_minutes: Option<f64>,
+    /// `released` or `landed`: which end `total_minutes` used.
+    pub total_end: Option<String>,
+}
+
+/// The commit, landing and release stages from the record's timestamps (ms).
+/// The work and PR stages are filled by `goal_cycle`.
+pub fn cycle_time(
+    started: Option<i64>,
+    completed: Option<i64>,
+    first_committed: Option<i64>,
+    landed: Option<i64>,
+    released: Option<i64>,
+) -> CycleTime {
+    let (total_minutes, total_end) = match gap(started, released) {
+        Some(m) => (Some(m), Some("released".to_string())),
+        None => match gap(started, landed) {
+            Some(m) => (Some(m), Some("landed".to_string())),
+            None => (None, None),
+        },
+    };
+    CycleTime {
+        to_commit_minutes: match (completed, first_committed) {
+            // Agents commit mid-work: a commit before done is no wait, so 0
+            // (still `None` when the commit predates the first prompt).
+            (Some(done), Some(commit)) if commit < done => gap(started, Some(commit)).map(|_| 0.0),
+            _ => gap(completed.or(started), first_committed),
+        },
+        to_land_minutes: gap(first_committed, landed),
+        to_release_minutes: gap(landed, released),
+        total_minutes,
+        total_end,
+        ..CycleTime::default()
+    }
+}
+
+/// Every stage for one goal: `cycle_time`, plus the work stage as `vca trends`
+/// measures it and the PR stages of the goal's first-opened PR.
+pub fn goal_cycle(
+    w: &WorkItem,
+    delivery: Option<&GoalDelivery>,
+    now_ms: i64,
+    first_committed: Option<i64>,
+    landed: Option<i64>,
+    released: Option<i64>,
+) -> CycleTime {
+    use super::delivery as pr;
+    // One done time for every stage: the completion the work stage ends at.
+    let done = super::trends::completed_at(w, now_ms);
+    let mut c = cycle_time(
+        w.started_at,
+        done.map(|d| d.at),
+        first_committed,
+        landed,
+        released,
+    );
+    if let Some(done) = done {
+        c.work_minutes = super::trends::cycle_minutes(w, done);
+        c.work_active_minutes = c
+            .work_minutes
+            .map(|_| super::trends::active_minutes(w, done));
+    }
+    let ts = |v: Option<&str>| v.and_then(parse_ts);
+    let opened = |e: &&pr::PrEvidence| ts(e.pr.created_at.as_deref());
+    let evidence = w
+        .pull_requests
+        .iter()
+        .filter(|e| opened(e).is_some())
+        .min_by_key(|e| (opened(e), e.pr.id.clone()));
+    let deployed = w
+        .pull_requests
+        .iter()
+        .filter_map(|e| ts(e.deployed_at.as_deref()))
+        .min()
+        .or_else(|| delivery.and_then(|d| ts(d.first_deployed_at.as_deref())));
+    if let Some(first) = evidence {
+        c.pr_source = Some("pr_link".into());
+        c.time_to_pr_minutes = first_committed.and_then(|at| pr::time_to_pr_minutes(at, first));
+        c.pr_lead_minutes = pr::pr_lead_minutes(first);
+        c.deployment_lag_minutes = pr::deployment_lag_minutes(first);
+    } else if let Some(link) = delivery.and_then(|d| {
+        d.prs
+            .iter()
+            .filter(|p| ts(p.opened_at.as_deref()).is_some())
+            .min_by_key(|p| (ts(p.opened_at.as_deref()), p.number))
+    }) {
+        // Same rules as the PR evidence, from the PR found for the goal's commits.
+        let (opened, merged) = (ts(link.opened_at.as_deref()), ts(link.merged_at.as_deref()));
+        c.pr_source = Some("commit_lookup".into());
+        c.time_to_pr_minutes = pr::gap(first_committed, opened);
+        c.pr_lead_minutes = pr::gap(opened, merged);
+        c.deployment_lag_minutes = pr::gap(merged, deployed);
+    }
+    c.delivery_lead_minutes = gap(w.started_at, deployed);
+    c
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -458,6 +593,17 @@ pub fn build(w: &WorkItem, facts: &Facts, opts: &Options) -> GoalLifecycle {
         }
         (thirty, _) => thirty.clone(),
     };
+    let cycle = goal_cycle(
+        w,
+        delivery,
+        opts.now_ms,
+        first_committed_at,
+        landed_at,
+        released
+            .as_ref()
+            .and_then(|r| r.at.as_deref())
+            .and_then(parse_ts),
+    );
     GoalLifecycle {
         goal_id: w.id.clone(),
         title: w.title.clone(),
@@ -490,6 +636,7 @@ pub fn build(w: &WorkItem, facts: &Facts, opts: &Options) -> GoalLifecycle {
         survival_reason,
         survived_7d: survived_7d.0,
         survived_30d: survived_30d.0,
+        cycle,
     }
 }
 
@@ -572,6 +719,67 @@ pub struct GroupRow {
     /// All spend in the group divided by goals that survived: what one
     /// surviving goal cost, failures included.
     pub cost_per_surviving_goal: Option<f64>,
+    /// Median and p75 of each cycle-time stage over the goals that have it.
+    pub cycle: CycleSummary,
+}
+
+/// The median and 75th percentile of one stage, in minutes, and how many
+/// goals they are based on.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct StageStats {
+    pub goals: usize,
+    pub median_minutes: Option<f64>,
+    pub p75_minutes: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct CycleSummary {
+    pub work: StageStats,
+    pub work_active: StageStats,
+    pub to_commit: StageStats,
+    pub time_to_pr: StageStats,
+    pub pr_lead: StageStats,
+    pub deployment_lag: StageStats,
+    pub to_land: StageStats,
+    pub to_release: StageStats,
+    pub delivery_lead: StageStats,
+    pub total: StageStats,
+    /// Goals whose total ended at a release, and at landing.
+    pub total_to_released: usize,
+    pub total_to_landed: usize,
+}
+
+/// Median and p75 of the known values, by `daily::distribution`'s rule.
+pub fn stage_stats(values: impl Iterator<Item = Option<f64>>) -> StageStats {
+    let d = super::daily::distribution(values.flatten().collect(), 0);
+    StageStats {
+        goals: d.samples,
+        median_minutes: d.median,
+        p75_minutes: d.p75,
+    }
+}
+
+fn cycle_summary(rows: &[&GoalLifecycle]) -> CycleSummary {
+    let stats = |f: fn(&CycleTime) -> Option<f64>| stage_stats(rows.iter().map(|r| f(&r.cycle)));
+    let ended = |end: &str| {
+        rows.iter()
+            .filter(|r| r.cycle.total_end.as_deref() == Some(end))
+            .count()
+    };
+    CycleSummary {
+        work: stats(|c| c.work_minutes),
+        work_active: stats(|c| c.work_active_minutes),
+        to_commit: stats(|c| c.to_commit_minutes),
+        time_to_pr: stats(|c| c.time_to_pr_minutes),
+        pr_lead: stats(|c| c.pr_lead_minutes),
+        deployment_lag: stats(|c| c.deployment_lag_minutes),
+        to_land: stats(|c| c.to_land_minutes),
+        to_release: stats(|c| c.to_release_minutes),
+        delivery_lead: stats(|c| c.delivery_lead_minutes),
+        total: stats(|c| c.total_minutes),
+        total_to_released: ended("released"),
+        total_to_landed: ended("landed"),
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -654,6 +862,7 @@ fn group(key: &str, rows: &[&GoalLifecycle]) -> GroupRow {
         .cost_usd
         .filter(|_| g.survived > 0)
         .map(|c| c / g.survived as f64);
+    g.cycle = cycle_summary(rows);
     g
 }
 
@@ -781,5 +990,99 @@ mod tests {
             ..survival(40)
         };
         assert_eq!(judge("done_verified", 1, 1, &late_revert, 30).0, Some(true));
+    }
+
+    const MIN: i64 = 60_000;
+    const T0: i64 = 1_767_225_600_000; // 2026-01-01T00:00:00Z
+
+    #[test]
+    fn cycle_time_measures_each_stage() {
+        let at = |m: i64| Some(T0 + m * MIN);
+        let c = cycle_time(at(0), at(60), at(90), at(150), at(1590));
+        assert_eq!(c.to_commit_minutes, Some(30.0));
+        assert_eq!(c.to_land_minutes, Some(60.0));
+        assert_eq!(c.to_release_minutes, Some(1440.0));
+        assert_eq!(c.total_minutes, Some(1590.0));
+        assert_eq!(c.total_end.as_deref(), Some("released"));
+    }
+
+    #[test]
+    fn cycle_time_is_null_when_an_end_is_missing() {
+        let c = cycle_time(None, None, None, None, None);
+        assert_eq!(c, CycleTime::default());
+        let at = |m: i64| Some(T0 + m * MIN);
+        // Started, never done, never committed.
+        let c = cycle_time(at(0), None, None, None, None);
+        assert_eq!(c.to_commit_minutes, None);
+        assert_eq!(c.total_minutes, None);
+        assert_eq!(c.total_end, None);
+        // A release time without a landing time measures no release stage.
+        let c = cycle_time(at(0), at(10), at(20), None, at(40));
+        assert_eq!(c.to_land_minutes, None);
+        assert_eq!(c.to_release_minutes, None);
+        assert_eq!(c.total_minutes, Some(40.0));
+    }
+
+    #[test]
+    fn cycle_time_never_goes_negative() {
+        let at = |m: i64| Some(T0 + m * MIN);
+        // A commit before the start (clock skew) and a release tagged before landing.
+        let c = cycle_time(at(60), at(0), at(30), at(30), at(10));
+        assert_eq!(
+            c.to_commit_minutes,
+            Some(30.0),
+            "from completion, which is earlier"
+        );
+        assert_eq!(c.to_release_minutes, None);
+        // The release is before the start, so the total falls back to landing,
+        // and landing is before the start too.
+        assert_eq!(c.total_minutes, None);
+        assert_eq!(c.total_end, None);
+        let c = cycle_time(at(0), at(60), at(30), at(90), None);
+        assert_eq!(
+            c.to_commit_minutes,
+            Some(0.0),
+            "committed before done: no wait"
+        );
+        assert_eq!(c.to_land_minutes, Some(60.0));
+        // A commit before the first prompt is clock skew, not a 0.
+        let c = cycle_time(at(30), at(60), at(0), None, None);
+        assert_eq!(c.to_commit_minutes, None);
+        // Zero gaps are real (a commit made straight on main lands at once).
+        let c = cycle_time(at(0), at(0), at(0), at(0), at(0));
+        assert_eq!(c.to_commit_minutes, Some(0.0));
+        assert_eq!(c.to_land_minutes, Some(0.0));
+        assert_eq!(c.to_release_minutes, Some(0.0));
+        assert_eq!(c.total_minutes, Some(0.0));
+    }
+
+    #[test]
+    fn cycle_time_without_release_ends_at_landing() {
+        let at = |m: i64| Some(T0 + m * MIN);
+        let c = cycle_time(at(0), at(60), at(70), at(100), None);
+        assert_eq!(c.to_release_minutes, None);
+        assert_eq!(c.total_minutes, Some(100.0));
+        assert_eq!(c.total_end.as_deref(), Some("landed"));
+    }
+
+    #[test]
+    fn cycle_time_landed_without_completion_counts_from_the_start() {
+        let at = |m: i64| Some(T0 + m * MIN);
+        let c = cycle_time(at(0), None, at(45), at(120), None);
+        assert_eq!(c.to_commit_minutes, Some(45.0));
+        assert_eq!(c.to_land_minutes, Some(75.0));
+        assert_eq!(c.total_minutes, Some(120.0));
+        assert_eq!(c.total_end.as_deref(), Some("landed"));
+    }
+
+    #[test]
+    fn stage_stats_use_median_and_p75_over_known_values() {
+        let s = stage_stats([Some(10.0), None, Some(30.0), Some(20.0), Some(1000.0)].into_iter());
+        assert_eq!(s.goals, 4);
+        assert_eq!(s.median_minutes, Some(25.0));
+        assert_eq!(s.p75_minutes, Some(30.0));
+        let s = stage_stats([Some(5.0)].into_iter());
+        assert_eq!((s.median_minutes, s.p75_minutes), (Some(5.0), Some(5.0)));
+        assert_eq!(stage_stats(std::iter::empty()), StageStats::default());
     }
 }
