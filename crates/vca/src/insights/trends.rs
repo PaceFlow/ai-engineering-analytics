@@ -49,7 +49,8 @@ pub struct Options {
     pub compare: bool,
     pub baseline_from: Option<String>,
     pub baseline_to: Option<String>,
-    pub around: Option<i64>,
+    /// A milestone number or a setup observation ID (`changes list`).
+    pub around: Option<String>,
     pub follow_up_days: u32,
 }
 impl Default for Options {
@@ -356,16 +357,30 @@ pub fn report_at(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Re
         warnings.push(format!("{unattributed_sessions} sessions have no repository identity; project-scoped reports exclude them."));
     }
     let milestones = setup::milestones(conn, options.scope.repo.as_deref())?;
-    let marker = if let Some(id) = options.around {
-        Some(
-            milestones
+    let marker = match options.around.as_deref() {
+        None => None,
+        Some(key) => Some(match key.parse::<i64>() {
+            Ok(id) => milestones
                 .iter()
                 .find(|m| m.id == id)
                 .cloned()
                 .ok_or_else(|| anyhow::anyhow!("Milestone not found in selected scope"))?,
-        )
-    } else {
-        None
+            Err(_) => {
+                let m = setup::observation_marker(conn, options.scope.repo.as_deref(), key)?;
+                if m.kind != "observation:git" {
+                    warnings.push(format!(
+                        "{} is dated by {}, not by a commit; the change may have happened earlier.",
+                        key,
+                        if m.kind == "observation:filesystem" {
+                            "the file's modification time"
+                        } else {
+                            "session evidence"
+                        }
+                    ));
+                }
+                m
+            }
+        }),
     };
     let marker_day = marker
         .as_ref()
