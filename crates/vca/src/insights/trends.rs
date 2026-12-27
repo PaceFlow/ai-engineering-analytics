@@ -49,7 +49,8 @@ pub struct Options {
     pub compare: bool,
     pub baseline_from: Option<String>,
     pub baseline_to: Option<String>,
-    pub around: Option<i64>,
+    /// A milestone number or a setup observation ID (`changes list`).
+    pub around: Option<String>,
     pub follow_up_days: u32,
 }
 impl Default for Options {
@@ -356,16 +357,30 @@ pub fn report_at(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Re
         warnings.push(format!("{unattributed_sessions} sessions have no repository identity; project-scoped reports exclude them."));
     }
     let milestones = setup::milestones(conn, options.scope.repo.as_deref())?;
-    let marker = if let Some(id) = options.around {
-        Some(
-            milestones
+    let marker = match options.around.as_deref() {
+        None => None,
+        Some(key) => Some(match key.parse::<i64>() {
+            Ok(id) => milestones
                 .iter()
                 .find(|m| m.id == id)
                 .cloned()
                 .ok_or_else(|| anyhow::anyhow!("Milestone not found in selected scope"))?,
-        )
-    } else {
-        None
+            Err(_) => {
+                let m = setup::observation_marker(conn, options.scope.repo.as_deref(), key)?;
+                if m.kind != "observation:git" {
+                    warnings.push(format!(
+                        "{} is dated by {}, not by a commit; the change may have happened earlier.",
+                        key,
+                        if m.kind == "observation:filesystem" {
+                            "the file's modification time"
+                        } else {
+                            "session evidence"
+                        }
+                    ));
+                }
+                m
+            }
+        }),
     };
     let marker_day = marker
         .as_ref()
@@ -612,7 +627,7 @@ pub fn report_at(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Re
         c.after.coverage.stale_or_mixed_labels |= stale;
         let rate = |p: &Period| {
             (p.coverage.work_items > 0)
-                .then(|| p.coverage.native_complete as f64 / p.coverage.work_items as f64)
+                .then_some(p.coverage.native_complete as f64 / p.coverage.work_items as f64)
         };
         if let Some((a, b)) = rate(&c.before).zip(rate(&c.after))
             && (a - b).abs() >= 0.10
@@ -1173,20 +1188,22 @@ fn summarize(
         row.work_ids.sort();
         row.work_ids.dedup();
         row.work_items = row.work_ids.len();
-        row.work_share = (p.active_work > 0).then(|| row.work_items as f64 / p.active_work as f64);
-        row.activity_share =
-            (p.work_activity_minutes > 0.0).then(|| row.activity_minutes / p.work_activity_minutes);
-        row.token_share = (denom > 0).then(|| row.native_tokens as f64 / denom as f64);
+        row.work_share =
+            (p.active_work > 0).then_some(row.work_items as f64 / p.active_work as f64);
+        row.activity_share = (p.work_activity_minutes > 0.0)
+            .then_some(row.activity_minutes / p.work_activity_minutes);
+        row.token_share = (denom > 0).then_some(row.native_tokens as f64 / denom as f64);
         p.goal_mix.push(row);
     }
     for mut row in stages.into_values() {
         row.work_ids.sort();
         row.work_ids.dedup();
         row.work_items = row.work_ids.len();
-        row.work_share = (p.active_work > 0).then(|| row.work_items as f64 / p.active_work as f64);
-        row.activity_share =
-            (p.work_activity_minutes > 0.0).then(|| row.activity_minutes / p.work_activity_minutes);
-        row.token_share = (denom > 0).then(|| row.native_tokens as f64 / denom as f64);
+        row.work_share =
+            (p.active_work > 0).then_some(row.work_items as f64 / p.active_work as f64);
+        row.activity_share = (p.work_activity_minutes > 0.0)
+            .then_some(row.activity_minutes / p.work_activity_minutes);
+        row.token_share = (denom > 0).then_some(row.native_tokens as f64 / denom as f64);
         p.activity_mix.push(row);
     }
     p.corrective = ctx.purpose_index.summarize(
@@ -1324,12 +1341,12 @@ fn deltas(a: &Period, b: &Period) -> Vec<Delta> {
             "bug_fix_token_share",
             a.goal_mix
                 .iter()
-                .find(|m| m.label == "bug_fix")
+                .find(|m| m.label == "defect")
                 .and_then(|m| m.token_share)
                 .or((a.native_tokens.total > 0).then_some(0.0)),
             b.goal_mix
                 .iter()
-                .find(|m| m.label == "bug_fix")
+                .find(|m| m.label == "defect")
                 .and_then(|m| m.token_share)
                 .or((b.native_tokens.total > 0).then_some(0.0)),
         ),
