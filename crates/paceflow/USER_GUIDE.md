@@ -132,7 +132,7 @@ The reports are built from normalized session events, matched commit/session att
 ### Quality Metrics
 
 - `Code Churn Rate`: share of AI-added lines from heavy commits that reached mainline and were removed from mainline within a 14-day window
-- `Bug-After-Merge Rate`: share of merged heavy AI commits that drew at least one later fix-like commit touching the same files within a 60-day window
+- `Bug-After-Merge Rate`: share of merged heavy AI commits where at least one later fix-like commit removed some of their AI-written lines within a 60-day window
 - `Revert Rate`: share of heavy commits later reverted by a commit body containing `This reverts commit <sha>`
 
 ### Cost Metrics

@@ -1499,7 +1499,7 @@ fn legend_entries(tab: Tab) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "Bug Rate %",
-                "of merged heavy AI commits, the share that later drew a fix-like commit touching the same files within 60 days. A proxy for defects that escaped to main.",
+                "of merged heavy AI commits, the share where a later fix-like commit removed some of their AI-written lines within 60 days. A proxy for defects that escaped to main.",
             ),
         ],
         Tab::Sessions => &[
@@ -1569,7 +1569,7 @@ fn legend_entries(tab: Tab) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "Bug Rate %",
-                "of merged heavy commits, the share that drew a later fix-like commit on the same files within 60 days.",
+                "of merged heavy commits, the share where a later fix-like commit removed some of their AI-written lines within 60 days.",
             ),
             (
                 "Revert %",
