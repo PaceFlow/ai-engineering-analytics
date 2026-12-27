@@ -19,15 +19,87 @@ use crate::classify::config::{Backend, ClassifierConfig};
 use crate::classify::heuristic::{task_unit_key, turn_unit_key};
 use crate::classify::questions::{
     QUESTION_SET_VERSION, SKILL_QUESTION_VERSION, completion_question, exchange_questions,
-    rework_question, skill_follow_through_question, task_assignment_question, task_label_questions,
-    turn_questions, work_start_question,
+    goal_shift_questions, rework_question, skill_follow_through_question, task_assignment_question,
+    task_label_questions, turn_questions, work_start_question,
 };
 use crate::classify::state::{
-    BuiltState, Level, TurnFacts, assignment_state, estimate_tokens, exchange_state, head_tail,
-    load_turns, redact, task_state, turn_option,
+    BuiltState, Level, TurnFacts, assignment_state, conversation_state, estimate_tokens,
+    exchange_state, head_tail, load_turns, redact, task_state, turn_option,
 };
 
 const MAX_COMPLETION_OPTIONS: usize = 250;
+/// User turns judged per batched segmentation request.
+const SEGMENT_BATCH_TURNS: usize = 30;
+/// Shortest message that counts as a repeated request. Shorter repeats ("go",
+/// "continue") are replies, not requests.
+const REPEAT_MIN_CHARS: usize = 80;
+/// Most text a re-sent message may add after the earlier one and still count
+/// as a repeat ("…, it's a bug fix"). A longer addition can be new work, so the
+/// classifier is asked.
+const REPEAT_MAX_ADDED_CHARS: usize = 120;
+
+/// Turns (by position) whose message repeats an earlier turn's message word
+/// for word, alone or with a short addition after it, mapped to the first such
+/// earlier turn. A platform re-run or a re-sent prompt continues the goal it
+/// repeats, so it is not asked about.
+fn repeated_requests(turns: &[TurnFacts]) -> BTreeMap<usize, usize> {
+    let mut earlier: Vec<(usize, String)> = Vec::new();
+    let mut repeats = BTreeMap::new();
+    for (position, turn) in turns.iter().enumerate() {
+        let text = turn.user.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.chars().count() < REPEAT_MIN_CHARS {
+            continue;
+        }
+        let repeated = earlier.iter().find(|(_, before)| {
+            text == *before
+                || text.strip_prefix(before.as_str()).is_some_and(|rest| {
+                    rest.starts_with([' ', ',', '.', ';', ':', '!', '?'])
+                        && rest.chars().count() <= REPEAT_MAX_ADDED_CHARS
+                })
+        });
+        match repeated {
+            Some((first, _)) => {
+                repeats.insert(position, *first);
+            }
+            None => earlier.push((position, text)),
+        }
+    }
+    repeats
+}
+
+/// Turn positions that batched segmentation asks about: every turn after the
+/// first that is neither overridden nor a repeated request.
+fn segment_judged(
+    turns: &[TurnFacts],
+    overrides: &BTreeMap<i64, i64>,
+    repeats: &BTreeMap<usize, usize>,
+) -> Vec<usize> {
+    (1..turns.len())
+        .filter(|position| {
+            !overrides.contains_key(&turns[*position].index) && !repeats.contains_key(position)
+        })
+        .collect()
+}
+
+/// The task label questions for one request: all of them, or with the outcome
+/// question split into its own request (`outcome_only` picks that request).
+fn split_task_questions(
+    mut questions: Map<String, Value>,
+    split_outcome: bool,
+    outcome_only: bool,
+) -> Map<String, Value> {
+    if !split_outcome {
+        return questions;
+    }
+    let outcome = questions.remove("outcome");
+    if outcome_only {
+        outcome
+            .map(|q| Map::from_iter([("outcome".to_string(), q)]))
+            .unwrap_or_default()
+    } else {
+        questions
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SessionRef {
@@ -160,6 +232,9 @@ struct Runner<'a> {
     prefetched: BTreeSet<String>,
     job_id: Option<i64>,
     prefetched_tasks: BTreeSet<String>,
+    /// Settings and client for the task outcome question when it has its own
+    /// model; `None` asks it with the other task labels.
+    outcome: Option<(&'a ClassifierConfig, Option<&'a dyn DecisionClient>)>,
 }
 
 pub fn monthly_spend(conn: &Connection) -> Result<f64> {
@@ -294,9 +369,27 @@ fn execute(
             conn.execute("INSERT OR IGNORE INTO classification_job_unit(job_id,provider,session_id,repo_root,fingerprint,state,pass) VALUES(?1,?2,?3,?4,?5,'pending','session')",params![id,session.provider,session.session_id,session.repo_root,session_fingerprint(conn,session)?])?;
         }
     }
+    let outcome_config = if options.passes.labels {
+        config.outcome_config()
+    } else {
+        None
+    };
+    // Unit tests answer the outcome question with the scripted client.
+    let outcome_owned = match (&outcome_config, client) {
+        (Some(outcome), Some(_)) if !options.dry_run && !cfg!(test) => {
+            Some(crate::classify::backend::client(outcome)?)
+        }
+        _ => None,
+    };
+    let outcome_client: Option<&dyn DecisionClient> = if cfg!(test) {
+        client
+    } else {
+        outcome_owned.as_deref()
+    };
     let mut runner = Runner {
         conn,
         client: if options.dry_run { None } else { client },
+        outcome: outcome_config.as_ref().map(|c| (c, outcome_client)),
         config,
         level: options.level,
         run_id: None,
@@ -353,7 +446,11 @@ fn execute(
             if runner.stopped() {
                 break;
             }
-            changed |= runner.segment_session(session, turns, segment, options.passes.stages)?;
+            changed |= if segment && !options.passes.stages {
+                runner.segment_session_batched(session, turns)?
+            } else {
+                runner.segment_session(session, turns, segment, options.passes.stages)?
+            };
         }
         if changed && !options.dry_run {
             crate::insights::refresh_structure(conn)?;
@@ -368,18 +465,22 @@ fn execute(
         }
     }
     if options.passes.labels || options.passes.completion {
-        if !options.dry_run && config.concurrency > 1 {
-            let mut units = Vec::new();
-            for (session, turns) in &selected {
-                let shared = Arc::new(turns.clone());
-                for task in load_tasks(conn, session)? {
-                    for (enabled, kind) in [
-                        (options.passes.labels, "task"),
-                        (options.passes.completion, "task_completion"),
-                    ] {
-                        if enabled {
-                            units.push(TaskUnit {
+        let split = runner.outcome.is_some();
+        let mut units: Vec<(&SessionRef, TaskUnit)> = Vec::new();
+        for (session, turns) in &selected {
+            let shared = Arc::new(turns.clone());
+            for task in load_tasks(conn, session)? {
+                for (enabled, kind) in [
+                    (options.passes.labels, "task"),
+                    (options.passes.labels && split, "task_outcome"),
+                    (options.passes.completion, "task_completion"),
+                ] {
+                    if enabled {
+                        units.push((
+                            *session,
+                            TaskUnit {
                                 kind,
+                                split_outcome: split,
                                 key: task_unit_key(
                                     &session.provider,
                                     &session.session_id,
@@ -388,29 +489,48 @@ fn execute(
                                 task: task.clone(),
                                 turns: shared.clone(),
                                 repo: session.repo_root.clone(),
-                            });
-                        }
+                            },
+                        ));
                     }
                 }
             }
-            runner.prefetch_tasks(&units)?;
         }
-        for (session, turns) in &selected {
-            for task in load_tasks(conn, session)? {
-                if runner.stopped()
-                    && !runner.prefetched_tasks.contains(&task_unit_key(
-                        &session.provider,
-                        &session.session_id,
-                        task.index,
-                    ))
-                {
-                    continue;
+        // Under a request cap, every conversation's first goal comes before later ones.
+        units.sort_by_key(|(_, unit)| unit.task.index);
+        if !options.dry_run && config.concurrency > 1 {
+            let mut at = 0;
+            while at < units.len() {
+                let index = units[at].1.task.index;
+                let end = units[at..]
+                    .iter()
+                    .position(|(_, unit)| unit.task.index != index)
+                    .map_or(units.len(), |n| at + n);
+                let (outcome, main): (Vec<&TaskUnit>, Vec<&TaskUnit>) = units[at..end]
+                    .iter()
+                    .map(|(_, unit)| unit)
+                    .partition(|unit| unit.kind == "task_outcome");
+                runner.prefetch_tasks(&main)?;
+                runner.with_outcome(|runner| runner.prefetch_tasks(&outcome))?;
+                at = end;
+            }
+        }
+        for (session, unit) in &units {
+            if runner.stopped() && !runner.prefetched_tasks.contains(&unit.key) {
+                continue;
+            }
+            match unit.kind {
+                "task_completion" => runner.complete_task(session, &unit.turns, &unit.task)?,
+                "task_outcome" => {
+                    runner.with_outcome(|runner| {
+                        runner.ask_counted(unit.kind, unit.store_kind(), &unit.key, &|level| {
+                            unit.build(level)
+                        })
+                    })?;
                 }
-                if options.passes.labels {
-                    runner.label_task(session, turns, &task)?;
-                }
-                if options.passes.completion {
-                    runner.complete_task(session, turns, &task)?;
+                _ => {
+                    runner.ask_counted(unit.kind, unit.store_kind(), &unit.key, &|level| {
+                        unit.build(level)
+                    })?;
                 }
             }
         }
@@ -617,13 +737,26 @@ impl Drop for ResponseTransaction<'_> {
 }
 
 struct TaskUnit {
+    /// `task` (labels), `task_outcome` (the outcome question alone) or
+    /// `task_completion`.
     kind: &'static str,
+    /// Whether the outcome question has its own request.
+    split_outcome: bool,
     key: String,
     task: TaskRef,
     turns: Arc<Vec<TurnFacts>>,
     repo: Option<String>,
 }
 impl TaskUnit {
+    /// Unit kind the answers are stored under.
+    fn store_kind(&self) -> &'static str {
+        if self.kind == "task_outcome" {
+            "task"
+        } else {
+            self.kind
+        }
+    }
+
     fn build(&self, level: Level) -> (BuiltState, Map<String, Value>) {
         let mut built = task_state(
             &self.task.harness,
@@ -634,8 +767,12 @@ impl TaskUnit {
             &self.task.commit_signals,
             level,
         );
-        if self.kind == "task" {
-            let questions = task_label_questions(built.level);
+        if self.kind == "task" || self.kind == "task_outcome" {
+            let questions = split_task_questions(
+                task_label_questions(built.level),
+                self.split_outcome,
+                self.kind == "task_outcome",
+            );
             return (built, questions);
         }
         let task_turns: Vec<_> = self
@@ -685,6 +822,20 @@ impl DecisionClient for ReplyClient<'_> {
     }
 }
 impl Runner<'_> {
+    /// Runs `f` with the outcome question's settings and client, when the
+    /// outcome has its own model; otherwise does nothing.
+    fn with_outcome<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R>) -> Result<Option<R>> {
+        let Some((config, client)) = self.outcome else {
+            return Ok(None);
+        };
+        let saved = (self.config, self.client);
+        self.config = config;
+        self.client = if self.client.is_some() { client } else { None };
+        let result = f(self);
+        (self.config, self.client) = saved;
+        result.map(Some)
+    }
+
     fn record_job_unit(
         &self,
         kind: &str,
@@ -701,7 +852,7 @@ impl Runner<'_> {
         }
         Ok(())
     }
-    fn prefetch_tasks(&mut self, units: &[TaskUnit]) -> Result<()> {
+    fn prefetch_tasks(&mut self, units: &[&TaskUnit]) -> Result<()> {
         let Some(client) = self.client else {
             return Ok(());
         };
@@ -730,7 +881,7 @@ impl Runner<'_> {
                     &built.state,
                 );
                 if self
-                    .cached(unit.kind, &unit.key, &key, &questions)?
+                    .cached(unit.store_kind(), &unit.key, &key, &questions)?
                     .is_some()
                 {
                     continue;
@@ -800,8 +951,11 @@ impl Runner<'_> {
                     prefetched: BTreeSet::new(),
                     prefetched_tasks: BTreeSet::new(),
                     job_id: self.job_id,
+                    outcome: None,
                 };
-                let result = child.ask(unit.kind, &unit.key, &|level| unit.build(level));
+                let result = child.ask_counted(unit.kind, unit.store_kind(), &unit.key, &|level| {
+                    unit.build(level)
+                });
                 self.summary = child.summary;
                 self.prefetched_tasks.insert(unit.key.clone());
                 let (built, questions) = unit.build(self.level);
@@ -1300,7 +1454,23 @@ impl Runner<'_> {
 
     /// Ask one unit's questions, from cache when the content is unchanged.
     fn ask(&mut self, unit_kind: &str, unit_key: &str, build: &Builder) -> Result<Option<Asked>> {
-        *self.summary.units.entry(unit_kind.to_string()).or_default() += 1;
+        self.ask_counted(unit_kind, unit_kind, unit_key, build)
+    }
+
+    /// `ask`, counted in the run summary as `count_kind` while answers are
+    /// stored under `unit_kind`.
+    fn ask_counted(
+        &mut self,
+        count_kind: &str,
+        unit_kind: &str,
+        unit_key: &str,
+        build: &Builder,
+    ) -> Result<Option<Asked>> {
+        *self
+            .summary
+            .units
+            .entry(count_kind.to_string())
+            .or_default() += 1;
         let mut level = self.level;
         let mut degraded = false;
         loop {
@@ -1313,7 +1483,7 @@ impl Runner<'_> {
             );
             if let Some(cached) = self.cached(unit_kind, unit_key, &key, &questions)? {
                 if self.prefetched.remove(&key) {
-                    *self.summary.units.entry(unit_kind.into()).or_default() -= 1;
+                    *self.summary.units.entry(count_kind.into()).or_default() -= 1;
                 } else {
                     self.summary.cached += 1;
                 }
@@ -1321,7 +1491,7 @@ impl Runner<'_> {
                 return Ok(Some(cached));
             }
             if self.prefetched.remove(&key) {
-                *self.summary.units.entry(unit_kind.into()).or_default() -= 1;
+                *self.summary.units.entry(count_kind.into()).or_default() -= 1;
                 return Ok(None);
             }
             if !self.prepaid {
@@ -1591,10 +1761,22 @@ impl Runner<'_> {
              WHERE source = 'jev' AND unit_kind = ?1 AND unit_key = ?2 AND cache_key = ?3",
             params![unit_kind, unit_key, key],
         )?;
+        // Older answers for this unit are superseded, except that a split task
+        // outcome (its own request on its own model) and the other task labels
+        // leave each other's answers alone. Questions a level leaves out are
+        // still superseded, so no stale answer stays current.
+        let split_outcome = unit_kind == "task" && self.outcome.is_some();
+        let scope = match (split_outcome, questions.contains_key("outcome")) {
+            (true, true) => "AND question_id = 'outcome'",
+            (true, false) => "AND question_id <> 'outcome'",
+            (false, _) => "",
+        };
         self.conn.execute(
-            "UPDATE classification_result SET superseded_by = -1
-             WHERE source = 'jev' AND unit_kind = ?1 AND unit_key = ?2 AND cache_key <> ?3
-               AND superseded_by IS NULL",
+            &format!(
+                "UPDATE classification_result SET superseded_by = -1
+                 WHERE source = 'jev' AND unit_kind = ?1 AND unit_key = ?2 AND cache_key <> ?3
+                   AND superseded_by IS NULL {scope}"
+            ),
             params![unit_kind, unit_key, key],
         )?;
         Ok(Some(Asked { answers }))
@@ -1672,8 +1854,8 @@ impl Runner<'_> {
         self.conn.execute(
             "INSERT INTO classifier_request (
                 run_id, unit_kind, unit_key, cache_key, payload_sha256, est_tokens, input_tokens,
-                cost_usd, http_status, status, attempts, degraded_level, redactions, error
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                cost_usd, http_status, status, attempts, degraded_level, redactions, error, model
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 run_id,
                 unit_kind,
@@ -1688,7 +1870,9 @@ impl Runner<'_> {
                 attempts as i64,
                 degraded_level,
                 redactions as i64,
-                error
+                error,
+                // The outcome request runs with the outcome model's settings.
+                self.config.model_name()
             ],
         )?;
         self.record_job_unit(
@@ -1815,6 +1999,103 @@ impl Runner<'_> {
             }
             assigned.push(choice);
         }
+        self.store_assignments(session, turns, assigned, &overrides, answered)
+    }
+
+    /// Segmentation without the per-turn stage questions: one request per
+    /// `SEGMENT_BATCH_TURNS` user turns asks, for each turn, whether it starts a
+    /// different goal. A new goal opens a new task; returning to an earlier
+    /// goal is not detected, so it opens a new task too. Returns whether stored
+    /// assignments changed.
+    fn segment_session_batched(
+        &mut self,
+        session: &SessionRef,
+        turns: &[TurnFacts],
+    ) -> Result<bool> {
+        let overrides: BTreeMap<i64, i64> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT turn_index, task_index FROM task_turn_assignment
+                 WHERE provider = ?1 AND session_id = ?2 AND source = 'override'",
+            )?;
+            stmt.query_map(params![session.provider, session.session_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        let repeats = repeated_requests(turns);
+        let judged = segment_judged(turns, &overrides, &repeats);
+        let mut shifts: HashMap<i64, (String, Option<f64>)> = HashMap::new();
+        let mut answered = repeats
+            .keys()
+            .filter(|position| !overrides.contains_key(&turns[**position].index))
+            .count();
+        for (batch_number, batch) in judged.chunks(SEGMENT_BATCH_TURNS).enumerate() {
+            if self.stopped() {
+                break;
+            }
+            let indices: Vec<i64> = batch
+                .iter()
+                .map(|position| turns[*position].index)
+                .collect();
+            let key = format!("{}|{}|{batch_number}", session.provider, session.session_id);
+            let build = |level: Level| {
+                (
+                    conversation_state(turns, batch, level),
+                    goal_shift_questions(&indices),
+                )
+            };
+            let Some(asked) = self.ask("conversation", &key, &build)? else {
+                continue;
+            };
+            for index in &indices {
+                if let Some((answer, answer_band)) = asked.answers.get(&format!("turn_{index}")) {
+                    answered += 1;
+                    if matches!(*answer_band, "confident" | "tentative")
+                        && let Some(label) = answer.label.clone()
+                    {
+                        shifts.insert(*index, (label, answer.confidence));
+                    }
+                }
+            }
+        }
+        let mut assigned: Vec<(i64, Option<f64>)> = Vec::with_capacity(turns.len());
+        let mut next_task = overrides.values().copied().max().unwrap_or(0) + 1;
+        for (position, turn) in turns.iter().enumerate() {
+            if let Some(task) = overrides.get(&turn.index) {
+                assigned.push((*task, Some(1.0)));
+                continue;
+            }
+            if position == 0 {
+                assigned.push((0, None));
+                continue;
+            }
+            if let Some(&earlier) = repeats.get(&position) {
+                assigned.push((assigned[earlier].0, Some(1.0)));
+                continue;
+            }
+            let previous = assigned[position - 1].0;
+            match shifts.get(&turn.index) {
+                Some((label, confidence)) if label == "new_goal" => {
+                    assigned.push((next_task, *confidence));
+                    next_task += 1;
+                }
+                Some((_, confidence)) => assigned.push((previous, *confidence)),
+                None => assigned.push((previous, None)),
+            }
+        }
+        self.store_assignments(session, turns, assigned, &overrides, answered)
+    }
+
+    /// Smooth, renumber and store one conversation's turn-to-task assignments.
+    /// Returns whether stored assignments changed.
+    fn store_assignments(
+        &mut self,
+        session: &SessionRef,
+        turns: &[TurnFacts],
+        mut assigned: Vec<(i64, Option<f64>)>,
+        overrides: &BTreeMap<i64, i64>,
+        answered: usize,
+    ) -> Result<bool> {
         if self.client.is_none() || answered == 0 {
             return Ok(false);
         }
@@ -1900,30 +2181,6 @@ impl Runner<'_> {
             );
             self.ask("exchange", &key, &build)?;
         }
-        Ok(())
-    }
-
-    fn label_task(
-        &mut self,
-        session: &SessionRef,
-        turns: &[TurnFacts],
-        task: &TaskRef,
-    ) -> Result<()> {
-        let build = |level: Level| {
-            let built = task_state(
-                &task.harness,
-                turns,
-                &task.turns,
-                task.commits,
-                task.subagents,
-                &task.commit_signals,
-                level,
-            );
-            let questions = task_label_questions(built.level);
-            (built, questions)
-        };
-        let key = task_unit_key(&session.provider, &session.session_id, task.index);
-        self.ask("task", &key, &build)?;
         Ok(())
     }
 
@@ -2523,7 +2780,28 @@ pub fn preview(
             };
             (built, questions, key)
         }
-        other => anyhow::bail!("unknown pass '{other}' (segment, feedback, labels, completion)"),
+        "conversation" => {
+            let batch_number = unit.unwrap_or(0).max(0) as usize;
+            let repeats = repeated_requests(&turns);
+            let judged = segment_judged(&turns, &BTreeMap::new(), &repeats);
+            let batch = judged
+                .chunks(SEGMENT_BATCH_TURNS)
+                .nth(batch_number)
+                .ok_or_else(|| anyhow::anyhow!("no conversation batch {batch_number}"))?;
+            let indices: Vec<i64> = batch
+                .iter()
+                .map(|position| turns[*position].index)
+                .collect();
+            let key = format!("{}|{}|{batch_number}", session.provider, session.session_id);
+            (
+                conversation_state(&turns, batch, level),
+                goal_shift_questions(&indices),
+                key,
+            )
+        }
+        other => anyhow::bail!(
+            "unknown pass '{other}' (segment, conversation, feedback, labels, completion)"
+        ),
     };
     let request = DecisionRequest {
         model: config.model_name(),
@@ -2616,6 +2894,35 @@ mod tests {
 
     /// Session with three user turns: a feature ask, a different goal, and a
     /// return to the first goal.
+    /// One session `s1` whose user turns are `users`, each with a short reply.
+    fn seeded_with(users: &[&str]) -> Result<(Connection, SessionRef)> {
+        let conn = Connection::open_in_memory()?;
+        crate::db::init_app_schema(&conn)?;
+        let mut record = SessionRecord::new("claude", "s1");
+        record.started_at = Some("2026-10-01T10:00:00Z".into());
+        record.ended_at = Some("2026-10-01T11:00:00Z".into());
+        for (turn, user) in users.iter().enumerate() {
+            let at = |minute: usize| format!("2026-10-01T10:{:02}:00Z", turn * 10 + minute);
+            record
+                .messages
+                .push(message(&format!("u{turn}"), &at(0), "user", user));
+            record
+                .messages
+                .push(message(&format!("a{turn}"), &at(1), "assistant", "Done."));
+        }
+        store_session_record(&conn, &record)?;
+        crate::db::session_store::refresh_session_roots(&conn)?;
+        crate::insights::refresh(&conn)?;
+        Ok((
+            conn,
+            SessionRef {
+                provider: "claude".into(),
+                session_id: "s1".into(),
+                repo_root: None,
+            },
+        ))
+    }
+
     fn seeded() -> Result<(Connection, SessionRef)> {
         let conn = Connection::open_in_memory()?;
         crate::db::init_app_schema(&conn)?;
@@ -2833,6 +3140,367 @@ mod tests {
     }
 
     #[test]
+    fn segmentation_without_stages_asks_once_per_conversation() -> Result<()> {
+        let (conn, session) = seeded()?;
+        let client = ScriptedClient::new(|request| {
+            let users: HashMap<String, String> = request.state["turns"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|turn| {
+                    (
+                        format!("turn_{}", turn["turn"]),
+                        turn["user"].as_str().unwrap_or("").to_string(),
+                    )
+                })
+                .collect();
+            Ok(canned_response(request, |name, _| {
+                let user = users.get(name).map(String::as_str).unwrap_or("");
+                if user.starts_with("Separate") || user.starts_with("Docs") {
+                    ("new_goal".into(), 0.9)
+                } else {
+                    ("same_goal".into(), 0.9)
+                }
+            }))
+        });
+        let passes = Passes {
+            segment: true,
+            feedback: false,
+            labels: false,
+            completion: false,
+            rework: false,
+            stages: false,
+            skills: false,
+            prs: false,
+            starts: false,
+        };
+        let summary = run(
+            &conn,
+            &client,
+            &config(),
+            std::slice::from_ref(&session),
+            &RunOptions {
+                passes,
+                ..options(1.0)
+            },
+        )?;
+        assert_eq!(summary.units.get("conversation"), Some(&1));
+        assert_eq!(summary.units.get("turn"), None);
+        assert_eq!(client.calls(), 1);
+        let rows: Vec<(i64, String)> = conn
+            .prepare(
+                "SELECT task_index, turn_list FROM derived_task
+                 WHERE session_id = 's1' ORDER BY task_index",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(
+            rows,
+            vec![
+                (0, "0".to_string()),
+                (1, "1,2".to_string()),
+                (2, "3".to_string()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_repeated_request_continues_the_goal_it_repeats_without_asking() {
+        let prompt = "You are running as a local coding agent. Your assigned issue ID is 42. \
+                      Start by reading the issue, then complete it.";
+        let turn = |index: i64, user: &str| TurnFacts {
+            index,
+            user: user.into(),
+            ..TurnFacts::default()
+        };
+        let turns = vec![
+            turn(0, prompt),
+            turn(1, "go"),
+            turn(
+                2,
+                "Now a separate thing: rename the config file and update every caller of it.",
+            ),
+            // The platform ran the same issue again with the same prompt.
+            turn(3, &prompt.replace(". Start", ".\n\n  Start")),
+            turn(4, "go"),
+            // The same prompt again with a few words added.
+            turn(5, &format!("{prompt} It's a bug fix.")),
+            // Longer than the first prompt but not a re-send of it.
+            turn(6, &format!("{prompt}Extra")),
+        ];
+        let repeats = repeated_requests(&turns);
+        assert_eq!(
+            repeats,
+            BTreeMap::from([(3, 0), (5, 0)]),
+            "whitespace differences and added words still repeat; a short 'go' is a reply, \
+             not a request"
+        );
+        let overrides = BTreeMap::from([(2, 5)]);
+        assert_eq!(segment_judged(&turns, &overrides, &repeats), vec![1, 4, 6]);
+    }
+
+    #[test]
+    fn a_repeat_needs_80_chars_and_at_most_a_short_addition() {
+        let turns: Vec<TurnFacts> = [
+            "x".repeat(79),
+            "x".repeat(79),
+            "y".repeat(80),
+            "y".repeat(80),
+            format!(
+                "{} {}",
+                "y".repeat(80),
+                "z".repeat(REPEAT_MAX_ADDED_CHARS - 1)
+            ),
+            format!("{} {}", "y".repeat(80), "z".repeat(REPEAT_MAX_ADDED_CHARS)),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, user)| TurnFacts {
+            index: index as i64,
+            user: user.clone(),
+            ..TurnFacts::default()
+        })
+        .collect();
+        assert_eq!(
+            repeated_requests(&turns),
+            BTreeMap::from([(3, 2), (4, 2)]),
+            "79 chars is a reply, 80 a request; the addition counts its leading space"
+        );
+    }
+
+    #[test]
+    fn a_repeat_then_different_work_still_opens_a_new_goal() -> Result<()> {
+        let prompt = "You are running as a local coding agent. Your assigned issue ID is 42. \
+                      Start by reading the issue, then complete it.";
+        let different = "Separate thing: write a migration that adds an index to the billing \
+                         table, then backfill the invoice totals for last month and check them.";
+        let (conn, session) = seeded_with(&[
+            prompt,
+            prompt,
+            // The prompt re-sent with clearly different work after it.
+            &format!("{prompt} {different}"),
+            different,
+        ])?;
+        let asked = std::sync::Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let log = asked.clone();
+        let client = ScriptedClient::new(move |request| {
+            log.lock()
+                .unwrap()
+                .push(request.questions.keys().cloned().collect());
+            Ok(canned_response(request, |name, _| {
+                if name == "turn_3" {
+                    ("new_goal".into(), 0.9)
+                } else {
+                    ("same_goal".into(), 0.9)
+                }
+            }))
+        });
+        run(
+            &conn,
+            &client,
+            &config(),
+            std::slice::from_ref(&session),
+            &RunOptions {
+                passes: Passes {
+                    segment: true,
+                    feedback: false,
+                    labels: false,
+                    completion: false,
+                    rework: false,
+                    stages: false,
+                    skills: false,
+                    prs: false,
+                    starts: false,
+                },
+                ..options(1.0)
+            },
+        )?;
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![vec!["turn_2".to_string(), "turn_3".to_string()]],
+            "the plain repeat is not asked; the long addition and the new work are"
+        );
+        let rows: Vec<(i64, String)> = conn
+            .prepare(
+                "SELECT task_index, turn_list FROM derived_task
+                 WHERE session_id = 's1' ORDER BY task_index",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert_eq!(rows, vec![(0, "0,1,2".to_string()), (1, "3".to_string())]);
+        Ok(())
+    }
+
+    #[test]
+    fn asking_a_task_again_at_a_lower_level_retires_answers_it_no_longer_asks() -> Result<()> {
+        let dropped: Vec<String> = task_label_questions(Level::Conversation)
+            .keys()
+            .filter(|question| {
+                !task_label_questions(Level::EvidenceOnly).contains_key(question.as_str())
+            })
+            .cloned()
+            .collect();
+        assert!(!dropped.is_empty());
+        let (conn, session) = seeded()?;
+        let client = scripted();
+        let passes = Passes {
+            segment: false,
+            feedback: false,
+            labels: true,
+            completion: false,
+            rework: false,
+            stages: false,
+            skills: false,
+            prs: false,
+            starts: false,
+        };
+        for level in [Level::Conversation, Level::EvidenceOnly] {
+            run(
+                &conn,
+                &client,
+                &config(),
+                std::slice::from_ref(&session),
+                &RunOptions {
+                    level,
+                    passes,
+                    ..options(1.0)
+                },
+            )?;
+        }
+        for question in &dropped {
+            let current: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM classification_result
+                 WHERE source = 'jev' AND unit_kind = 'task' AND question_id = ?1
+                   AND superseded_by IS NULL",
+                [question],
+                |row| row.get(0),
+            )?;
+            assert_eq!(current, 0, "{question} keeps a stale answer");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn goal_shift_question_names_a_finished_goal_followed_by_another_thing() {
+        let questions = goal_shift_questions(&[3]);
+        let question = &questions["turn_3"];
+        let new_goal = question["criteria"]["new_goal"].as_str().unwrap();
+        assert!(new_goal.contains("different thing"), "{new_goal}");
+        assert!(new_goal.contains("minutes later"), "{new_goal}");
+        assert!(
+            question["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("request that started the goal"),
+            "{question}"
+        );
+    }
+
+    #[test]
+    fn outcome_model_asks_the_outcome_question_on_its_own() -> Result<()> {
+        let (conn, session) = seeded()?;
+        let seen = std::sync::Arc::new(Mutex::new(Vec::<(String, Vec<String>)>::new()));
+        let log = seen.clone();
+        let client = ScriptedClient::new(move |request| {
+            log.lock().unwrap().push((
+                request.model.clone(),
+                request.questions.keys().cloned().collect(),
+            ));
+            Ok(canned_response(request, |name, question| match name {
+                "outcome" => ("answered".into(), 0.9),
+                _ if question["type"] == "noul" => ("false".into(), 0.9),
+                _ if question["type"] == "score" => ("1".into(), 0.6),
+                _ => {
+                    let first = question["criteria"]
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .next()
+                        .unwrap()
+                        .clone();
+                    (first, 0.6)
+                }
+            }))
+        });
+        let mut cfg = config();
+        cfg.backend = Backend::Claude;
+        cfg.claude.outcome_model = Some("claude-sonnet-5-5".into());
+        cfg.concurrency = 1;
+        let passes = Passes {
+            segment: false,
+            feedback: false,
+            labels: true,
+            completion: false,
+            rework: false,
+            stages: false,
+            skills: false,
+            prs: false,
+            starts: false,
+        };
+        let summary = run(
+            &conn,
+            &client,
+            &cfg,
+            std::slice::from_ref(&session),
+            &RunOptions {
+                passes,
+                ..options(1.0)
+            },
+        )?;
+        assert_eq!(summary.units.get("task"), Some(&1));
+        assert_eq!(summary.units.get("task_outcome"), Some(&1));
+        let seen = seen.lock().unwrap().clone();
+        let outcome: Vec<_> = seen
+            .iter()
+            .filter(|(_, q)| q.contains(&"outcome".to_string()))
+            .collect();
+        assert_eq!(outcome.len(), 1, "{seen:?}");
+        assert_eq!(outcome[0].1, vec!["outcome".to_string()]);
+        assert_eq!(outcome[0].0, "claude-code/claude-sonnet-5-5");
+        assert!(
+            seen.iter()
+                .any(|(model, q)| model == "claude-code/claude-haiku-5-5"
+                    && q.contains(&"intent".to_string()))
+        );
+        let (label, model): (String, String) = conn.query_row(
+            "SELECT r.label, r.model_version FROM view_label_effective v
+               JOIN classification_result r ON r.unit_kind = v.unit_kind AND r.unit_key = v.unit_key
+                AND r.question_id = v.question_id AND r.superseded_by IS NULL AND r.source = 'jev'
+             WHERE v.unit_kind = 'task' AND v.unit_key = 'claude|s1|0' AND v.question_id = 'outcome'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(
+            (label.as_str(), model.as_str()),
+            ("answered", "claude-code/claude-sonnet-5-5")
+        );
+        // A second run is served from cache, labels and outcome alike.
+        let before = client.calls();
+        run(
+            &conn,
+            &client,
+            &cfg,
+            std::slice::from_ref(&session),
+            &RunOptions {
+                passes,
+                ..options(1.0)
+            },
+        )?;
+        assert_eq!(client.calls(), before);
+        let intent: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM classification_result WHERE source = 'jev' AND unit_kind = 'task' AND question_id = 'intent' AND superseded_by IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            intent, 1,
+            "the outcome request must not supersede the other labels"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn second_run_is_served_from_cache() -> Result<()> {
         let (conn, session) = seeded()?;
         let client = scripted();
@@ -2872,7 +3540,7 @@ mod tests {
             labels: false,
             completion: false,
             rework: false,
-            stages: false,
+            stages: true,
             skills: false,
             prs: false,
             starts: false,
@@ -3018,11 +3686,24 @@ mod tests {
             })?;
         assert_eq!(spend_rows, 0);
         let models: String = conn.query_row(
-            "SELECT group_concat(DISTINCT model_version) FROM classification_result WHERE source='jev'",
+            "SELECT group_concat(model_version) FROM (SELECT DISTINCT model_version
+             FROM classification_result WHERE source='jev' AND question_id != 'outcome'
+             ORDER BY 1)",
             [],
             |r| r.get(0),
         )?;
         assert_eq!(models, "claude-code/claude-haiku-5-5");
+        let outcome_models: String = conn.query_row(
+            "SELECT group_concat(model_version) FROM (SELECT DISTINCT model_version
+             FROM classification_result WHERE source='jev' AND question_id = 'outcome'
+             ORDER BY 1)",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(
+            outcome_models, "claude-code/claude-sonnet-5-5",
+            "Claude asks the outcome of Sonnet by default"
+        );
         let run_row: (String, String) =
             conn.query_row("SELECT model, endpoint FROM classifier_run", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))

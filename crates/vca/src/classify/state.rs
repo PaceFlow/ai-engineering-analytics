@@ -646,6 +646,54 @@ pub fn assignment_state(turns: &[TurnFacts], turn_index: usize, level: Level) ->
     }
 }
 
+/// One request's view of a conversation for batched segmentation: the first
+/// request, a few turns before `positions` for context, then every turn in
+/// `positions` (indices into `turns`) with the user's message and a short
+/// assistant reply.
+pub fn conversation_state(turns: &[TurnFacts], positions: &[usize], level: Level) -> BuiltState {
+    let mut redactions = 0;
+    let first = positions.first().copied().unwrap_or(0);
+    let entry = |turn: &TurnFacts, user_max: usize, redactions: &mut usize| {
+        let mut entry = json!({
+            "turn": turn.index,
+            "idle_minutes_before": turn.idle_minutes_before.map(|m| m.round()),
+            "tools": turn.tool_summary(level),
+        });
+        if level > Level::EvidenceOnly {
+            entry["user"] = Value::String(user_text(turn, user_max, redactions));
+        }
+        if turn.events_before.iter().any(|event| event == "clear") {
+            entry["note"] =
+                Value::String("The user cleared the context before this message.".into());
+        }
+        if let Some(text) = assistant_text(turn, level, 300, redactions) {
+            entry["assistant"] = Value::String(text);
+        }
+        entry
+    };
+    let context: Vec<Value> = turns[first.saturating_sub(3).max(1).min(first)..first]
+        .iter()
+        .map(|turn| entry(turn, 300, &mut redactions))
+        .collect();
+    let judged: Vec<Value> = positions
+        .iter()
+        .map(|&position| entry(&turns[position], 500, &mut redactions))
+        .collect();
+    let state = json!({
+        "unit": "conversation",
+        "first_request": entry(&turns[0], 1500, &mut redactions),
+        "earlier_turns": context,
+        "turns": judged,
+    });
+    let est = estimate_tokens(&state);
+    BuiltState {
+        state,
+        level,
+        redactions,
+        est_tokens: est,
+    }
+}
+
 /// What the agent did in a turn: tool summary, edits, checks and (at
 /// `conversation` and above) its reply.
 fn current_turn_block(turn: &TurnFacts, level: Level, redactions: &mut usize) -> Value {

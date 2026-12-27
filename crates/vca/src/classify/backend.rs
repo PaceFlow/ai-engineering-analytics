@@ -18,7 +18,13 @@ pub fn blocked_reason(config: &ClassifierConfig) -> Result<Option<String>> {
             )
         }),
         backend => {
-            if let Err(error) = config::check_agent_model(backend, config.active_model()) {
+            let outcome = config.outcome_config();
+            let models = std::iter::once(config.active_model())
+                .chain(outcome.as_ref().map(|outcome| outcome.active_model()));
+            if let Some(error) = models
+                .filter_map(|model| config::check_agent_model(backend, model).err())
+                .next()
+            {
                 Some(error.to_string())
             } else {
                 agent::find_binary(config)
@@ -44,8 +50,17 @@ pub fn client(config: &ClassifierConfig) -> Result<Box<dyn DecisionClient>> {
 }
 
 /// Where the text goes, in one line (status, plan and the TUI).
-pub fn destination(config: &ClassifierConfig) -> String {
+/// The model that answers, plus the outcome model when it answers on its own.
+pub fn models(config: &ClassifierConfig) -> String {
     let model = config.active_model();
+    match config.outcome_config() {
+        Some(outcome) => format!("{model}, outcome {}", outcome.active_model()),
+        None => model.to_string(),
+    }
+}
+
+pub fn destination(config: &ClassifierConfig) -> String {
+    let model = models(config);
     match config.backend {
         Backend::Openrouter => format!(
             "OpenRouter → TypeSafe Jev ({model}) with zdr={} and fallbacks {}",

@@ -701,6 +701,7 @@ pub(crate) fn init_metadata_schema(conn: &Connection) -> Result<()> {
         "ALTER TABLE fact_github_pull_request ADD COLUMN removed_hashes_complete_flag INTEGER;",
         "ALTER TABLE event_commit_outcome ADD COLUMN reverted_at TEXT;",
         "ALTER TABLE fact_github_pull_request ADD COLUMN merge_commit_sha TEXT;",
+        "ALTER TABLE classifier_request ADD COLUMN model TEXT;",
     ] {
         add_column_if_missing(conn, statement)?;
     }

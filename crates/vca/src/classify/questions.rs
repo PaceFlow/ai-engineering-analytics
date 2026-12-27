@@ -5,7 +5,7 @@
 use serde_json::{Map, Value, json};
 
 /// Bump when instructions or criteria change; cached results are keyed by it.
-pub const QUESTION_SET_VERSION: &str = "2026-12-q1-work-kind-1";
+pub const QUESTION_SET_VERSION: &str = "2026-12-q3-goal-shift-1";
 pub const SKILL_QUESTION_VERSION: &str = "2026-10-skill-q1";
 
 pub const SKILL_FOLLOW_THROUGH: [(&str, &str); 4] = [
@@ -123,7 +123,7 @@ pub const OUTCOMES: [(&str, &str); 8] = [
     ),
     (
         "partial",
-        "Clear progress, but the stated goal is not fully met at the end.",
+        "Clear progress, but part of the requested work itself is still undone at the end. Work that is finished and only waits on the user's go, a merge, a review, a release or a small text edit is not partial.",
     ),
     (
         "stalled",
@@ -483,7 +483,7 @@ pub fn task_label_questions(level: crate::classify::state::Level) -> Map<String,
     questions.insert(
         "outcome".into(),
         choice(
-            "By the end of the evidence shown, what is the state of the user's goal in this task? Use validation results and the user's last messages; do not assume success from the assistant's claims.",
+            "By the end of the evidence shown, what is the state of the user's goal in this task? Use validation results and the user's last messages; do not assume success from the assistant's claims. Judge the work the user asked the agent to do: when that work is done and the conversation ends waiting on a small step that is the user's or someone else's to take (a go, approving shown text, a merge or release, a description edit), the goal is completed, not partial. A request that only asked for an explanation, review or answer is answered, not completed_verified.",
             &OUTCOMES,
         ),
     );
@@ -634,6 +634,37 @@ pub fn task_assignment_question(
     questions
 }
 
+pub const GOAL_SHIFTS: [(&str, &str); 3] = [
+    (
+        "same_goal",
+        "Continues the goal being worked on just before it: a follow-up step, refinement, correction, review, approval ('go', 'merge', 'post it') or check of the same work.",
+    ),
+    (
+        "new_goal",
+        "Starts a different goal: a new request whose work would be done and judged on its own, even if it is in the same repository, comes minutes later or came up during the earlier work. A request about a different thing (another site, account, file, feature or system) after the earlier work was done is a new goal.",
+    ),
+    (
+        "not_task_work",
+        "Small talk, thanks, meta questions about the assistant, or a slash command without a goal.",
+    ),
+];
+
+/// Batched segmentation: one question per listed turn, asked together about
+/// one conversation. The id of each question is `turn_<index>`.
+pub fn goal_shift_questions(turn_indices: &[i64]) -> Map<String, Value> {
+    let mut questions = Map::new();
+    for index in turn_indices {
+        questions.insert(
+            format!("turn_{index}"),
+            choice(
+                &format!("Does the user's message in turn {index} continue the goal worked on just before it, or start a different goal? A goal is one thing the user wants done. Compare turn {index}'s own message with the request that started the goal it would continue."),
+                &GOAL_SHIFTS,
+            ),
+        );
+    }
+    questions
+}
+
 /// Q16: the turn where a task was actually completed.
 pub fn completion_question(turn_options: &[(i64, String)]) -> Map<String, Value> {
     let mut options: Vec<(String, String)> = turn_options
@@ -653,7 +684,7 @@ pub fn completion_question(turn_options: &[(i64, String)]) -> Map<String, Value>
     questions.insert(
         "completion_turn".into(),
         choice(
-            "At which turn was this task's goal actually achieved? Achieved means the requested change works or the question was answered. Use evidence that addresses the actual requested goal. A session ending, an assistant saying done, a commit, or a generic passing command alone is insufficient. A planning or research goal may complete through an answered question or decision. If later correction shows the goal was unmet, choose the subsequent supported completion, or not_completed.",
+            "At which turn was this task's goal actually achieved? Achieved means the requested change works or the question was answered. Use evidence that addresses the actual requested goal. A session ending, an assistant saying done, a commit, or a generic passing command alone is insufficient. A planning or research goal may complete through an answered question or decision. Work that is done but waits on the user's go, a merge, a release or a small text edit counts as achieved at the turn the work was done. If later correction shows the goal was unmet, choose the subsequent supported completion, or not_completed.",
             &refs,
         ),
     );

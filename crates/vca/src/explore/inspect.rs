@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 /// Unit kinds whose keys start with `provider|session|`.
-const UNIT_KINDS: [&str; 7] = [
+const UNIT_KINDS: [&str; 8] = [
     "turn",
+    "conversation",
     "exchange",
     "task",
     "task_completion",

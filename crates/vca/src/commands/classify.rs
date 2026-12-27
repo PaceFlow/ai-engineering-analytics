@@ -96,6 +96,7 @@ pub fn run(args: ClassifyArgs, _context: AppContext) -> Result<()> {
             backend: selected,
             agent_model,
             agent_path,
+            outcome_model,
             max_requests,
             scheduled_max_requests,
             level,
@@ -109,16 +110,18 @@ pub fn run(args: ClassifyArgs, _context: AppContext) -> Result<()> {
             if let Some(selected) = selected {
                 config.backend = selected;
             }
-            if agent_model.is_some() || agent_path.is_some() {
+            if agent_model.is_some() || agent_path.is_some() || outcome_model.is_some() {
                 let backend = config.backend;
                 let Some(agent) = config.active_agent_mut() else {
                     bail!(
-                        "--agent-model and --agent-path need a local backend; add --backend claude or codex"
+                        "--agent-model, --agent-path and --outcome-model need a local backend; add --backend claude or codex"
                     );
                 };
+                if let Some(input) = outcome_model {
+                    agent.outcome_model = config::outcome_model_setting(backend, &input)?;
+                }
                 if let Some(model) = agent_model {
-                    config::check_agent_model(backend, &model)?;
-                    agent.model = Some(model);
+                    agent.model = Some(config::check_agent_model(backend, &model)?);
                 }
                 if let Some(path) = agent_path {
                     let path = std::path::absolute(path)?;
@@ -285,7 +288,7 @@ fn print_plan(summary: &RunSummary, level: Level, config: &ClassifierConfig, mon
         println!(
             "Classify with {} ({}, local login)",
             config.backend.label(),
-            config.active_model()
+            backend::models(config)
         );
     } else {
         println!("Classify with Jev ({} via OpenRouter)", config.model);
@@ -298,8 +301,10 @@ fn print_plan(summary: &RunSummary, level: Level, config: &ClassifierConfig, mon
     );
     let unit_names = [
         ("turn", "user turns (task segmentation)"),
+        ("conversation", "conversation batches (task segmentation)"),
         ("exchange", "exchanges (feedback)"),
         ("task", "tasks (labels)"),
+        ("task_outcome", "tasks (outcome, own model)"),
         ("task_completion", "tasks (completion turn)"),
     ];
     for (kind, label) in unit_names {
@@ -489,9 +494,13 @@ fn status(conn: &Connection, config: &ClassifierConfig) -> Result<()> {
     );
     let local: Vec<(String, i64)> = conn
         .prepare(
-            "SELECT model, SUM(units_sent) FROM classifier_run
-             WHERE endpoint LIKE 'local:%' AND started_at >= datetime('now', 'start of month')
-             GROUP BY model HAVING SUM(units_sent) > 0 ORDER BY model",
+            // Per request, so a separate outcome model is counted on its own;
+            // requests logged before the model column count under the run's model.
+            "SELECT COALESCE(q.model, r.model), COUNT(*)
+             FROM classifier_request q JOIN classifier_run r ON r.run_id = q.run_id
+             WHERE r.endpoint LIKE 'local:%' AND q.status IN ('ok', 'invalid_answer')
+               AND r.started_at >= datetime('now', 'start of month')
+             GROUP BY 1 ORDER BY 1",
         )?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
