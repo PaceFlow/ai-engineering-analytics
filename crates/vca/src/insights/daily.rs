@@ -667,7 +667,7 @@ fn report_inner(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Res
             .into_values()
             .map(|mut g| {
                 g.work_share =
-                    (day.active_work > 0).then(|| g.work_items as f64 / day.active_work as f64);
+                    (day.active_work > 0).then_some(g.work_items as f64 / day.active_work as f64);
                 g
             })
             .collect();
@@ -676,7 +676,7 @@ fn report_inner(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Res
             .map(|(mut g, ws)| {
                 g.work_items = ws.len();
                 g.work_share =
-                    (day.active_work > 0).then(|| g.work_items as f64 / day.active_work as f64);
+                    (day.active_work > 0).then_some(g.work_items as f64 / day.active_work as f64);
                 g
             })
             .collect();
@@ -850,7 +850,7 @@ fn report_inner(conn: &Connection, options: &Options, now: DateTime<Utc>) -> Res
         day.pull_requests.conversations_per_delivered_pr =
             distribution(pr_conversations, incomplete_pr_usage);
         cohort.share_deployed_within_window = (cohort.mature > 0)
-            .then(|| cohort.deployed_within_window as f64 / cohort.mature as f64);
+            .then_some(cohort.deployed_within_window as f64 / cohort.mature as f64);
         let mut evidence_ids = BTreeMap::new();
         evidence_ids.insert("active".into(), touched.iter().cloned().collect());
         evidence_ids.insert(
