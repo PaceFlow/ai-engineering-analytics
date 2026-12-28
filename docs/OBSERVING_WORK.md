@@ -209,8 +209,11 @@ pass the returned `--cursor` for the next page. Cursors expire when evidence cha
 The existing TUI detail loader shows the same supported state and evidence gaps.
 
 Multica transport envelopes are separated from substantive requests before labeling.
-An assignment containing only an external issue reference has an unknown goal;
-VCA does not infer the issue contents from reply instructions. Corrective purpose
+An assignment containing only an external issue reference takes its goal from the
+issue as the agent read it in the same conversation (a whole-JSON `multica issue get`
+of the assigned issue, `agent_issue_read`); if the run never read its issue, the goal
+stays unknown. VCA does not infer the issue contents from reply instructions and
+fetches nothing from Multica. Corrective purpose
 includes repairs and tuning; it is separate from intent, activity stage and evidence
 that earlier AI work introduced a defect. Task and turn purpose labels have their
 own coverage, including unknown and heuristic categories. Old classifier answers
