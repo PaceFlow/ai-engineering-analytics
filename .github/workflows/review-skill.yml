@@ -1,0 +1,134 @@
+# Review/QA skill: an AI review that runs on every PR after the tests.
+#
+# It reads the PR diff, the acceptance criteria from the linked Linear issue
+# (or the PR body), and the CI results, then posts one review comment.
+# The prompt lives in .github/review-skill.md.
+#
+# Call it from your PR workflow as the last job, after your test jobs:
+#
+#   review:
+#     needs: [build, lint, test]
+#     if: always() && github.event_name == 'pull_request'
+#     permissions:
+#       contents: read
+#       pull-requests: write
+#     uses: ./.github/workflows/review-skill.yml
+#     with:
+#       test_results: ${{ toJSON(needs) }}
+#     secrets: inherit
+#
+# Secrets (repo or org):
+#   ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN  required, else the job skips
+#   LINEAR_API_KEY                                optional, else criteria come from the PR body
+
+name: Review/QA skill
+
+on:
+  workflow_call:
+    inputs:
+      test_results:
+        description: "JSON of the test jobs' results, usually toJSON(needs)"
+        type: string
+        required: false
+        default: "{}"
+      issue_pattern:
+        description: "Regex for Linear issue IDs in the PR title, branch or body"
+        type: string
+        required: false
+        default: "(PAC|SRA)-[0-9]+"
+
+jobs:
+  review:
+    name: review
+    runs-on: ubuntu-24.04
+    # Secrets are not available to fork PRs, so skip them.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: review-skill-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      HAS_CLAUDE_AUTH: ${{ secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+    steps:
+      - name: Skip when no Claude secret is set
+        if: env.HAS_CLAUDE_AUTH != 'true'
+        run: echo "::warning::Review/QA skill skipped. Add ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN as a repo secret."
+
+      - uses: actions/checkout@v5
+        if: env.HAS_CLAUDE_AUTH == 'true'
+        with:
+          fetch-depth: 1
+
+      - name: Collect review context
+        if: env.HAS_CLAUDE_AUTH == 'true'
+        shell: bash
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          TEST_RESULTS: ${{ inputs.test_results }}
+          ISSUE_PATTERN: ${{ inputs.issue_pattern }}
+        run: |
+          set -euo pipefail
+          mkdir -p .review-context
+          printf '# %s\n\n%s\n' "$PR_TITLE" "$PR_BODY" > .review-context/pr-body.md
+          printf '%s\n' "$TEST_RESULTS" | jq '.' > .review-context/tests.json \
+            || printf '%s\n' "$TEST_RESULTS" > .review-context/tests.json
+
+          issue_id=$(printf '%s\n%s\n%s\n' "$PR_TITLE" "$PR_BRANCH" "$PR_BODY" \
+            | grep -oiE "$ISSUE_PATTERN" | head -n1 | tr '[:lower:]' '[:upper:]' || true)
+
+          criteria=.review-context/criteria.md
+          if [ -z "$issue_id" ]; then
+            echo "No linked issue found. Use the PR body for criteria." > "$criteria"
+          elif [ -z "$LINEAR_API_KEY" ]; then
+            echo "Linked issue: $issue_id. LINEAR_API_KEY is not set, so the issue was not fetched. Use the PR body for criteria." > "$criteria"
+          else
+            payload=$(jq -n --arg id "$issue_id" \
+              '{query: "query($id: String!) { issue(id: $id) { identifier title url description } }", variables: {id: $id}}')
+            if response=$(curl -fsS https://api.linear.app/graphql \
+                -H "Content-Type: application/json" \
+                -H "Authorization: $LINEAR_API_KEY" \
+                -d "$payload") \
+              && printf '%s' "$response" | jq -e '.data.issue' > /dev/null; then
+              printf '%s' "$response" | jq -r '.data.issue | "# \(.identifier): \(.title)\n\n\(.url)\n\n\(.description // "(no description)")"' > "$criteria"
+            else
+              echo "Linked issue: $issue_id. Fetching it from Linear failed. Use the PR body for criteria." > "$criteria"
+            fi
+          fi
+          echo "Issue: ${issue_id:-none}"
+          cat "$criteria"
+
+      - name: Build prompt
+        id: prompt
+        if: env.HAS_CLAUDE_AUTH == 'true'
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          delim="PROMPT_$(openssl rand -hex 8)"
+          {
+            echo "prompt<<$delim"
+            echo "REPO: $REPO"
+            echo "PR NUMBER: $PR_NUMBER"
+            echo
+            cat .github/review-skill.md
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Review
+        if: env.HAS_CLAUDE_AUTH == 'true'
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: ${{ steps.prompt.outputs.prompt }}
+          claude_args: |
+            --max-turns 40
+            --allowedTools "Read,Glob,Grep,Write,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*)"
